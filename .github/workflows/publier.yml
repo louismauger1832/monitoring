@@ -1,0 +1,100 @@
+name: Publier une version
+
+# La version vient de app/__init__.py. Si l'étiquette v<version> existe et n'a pas encore de release, le code de
+# l'étiquette est construit sous Windows puis publié : zip, empreinte SHA-256 et update.xml.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publier
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      publier: ${{ steps.v.outputs.publier }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -nE 's/^VERSION = "([0-9]+\.[0-9]+)"$/\1/p' app/__init__.py)
+          test -n "$v"
+          publier=oui
+          if ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+            echo "Pas d'étiquette v$v : rien à publier."; publier=non
+          elif gh release view "v$v" >/dev/null 2>&1; then
+            echo "La release v$v existe déjà."; publier=non
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "publier=$publier" >> "$GITHUB_OUTPUT"
+
+  construire:
+    needs: version
+    if: needs.version.outputs.publier == 'oui'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Outils de publication
+        uses: actions/checkout@v7
+        with:
+          path: outils
+          persist-credentials: false
+      - name: Code de l'étiquette
+        uses: actions/checkout@v7
+        with:
+          ref: v${{ needs.version.outputs.version }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.9"
+      - name: Construire Monitoring.exe et MiseAJour.exe
+        run: |
+          New-Item -ItemType Directory -Force final/executable | Out-Null
+          python source/construire_exe.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $lue = (Get-Content final/executable/Monitoring/version.txt).Trim()
+          if ($lue -ne $env:VERSION) { throw "version.txt : $lue au lieu de $env:VERSION" }
+          if (-not (Test-Path final/executable/MiseAJour.exe)) { throw "MiseAJour.exe absent" }
+      - name: Vérifier que l'appli démarre
+        run: |
+          $p = Start-Process final/executable/Monitoring/Monitoring.exe -PassThru
+          Start-Sleep -Seconds 25
+          if ($p.HasExited) { throw "Monitoring.exe s'est arrêté (code $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+          "Monitoring.exe tourne toujours après 25 s"
+      - name: Préparer les fichiers
+        run: |
+          New-Item -ItemType Directory -Force paquet, publication | Out-Null
+          Copy-Item -Recurse final/executable/Monitoring paquet/Monitoring
+          Copy-Item final/executable/MiseAJour.exe paquet/
+          python outils/.github/scripts/preparer.py paquet publication $env:VERSION outils/versions $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Créer la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$env:VERSION" (Get-ChildItem publication -File).FullName `
+            --repo $env:GITHUB_REPOSITORY --verify-tag --title "Monitoring $env:VERSION" `
+            --notes-file "outils/versions/$env:VERSION.md"
+          exit $LASTEXITCODE
