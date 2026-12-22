@@ -963,13 +963,14 @@ class TableauPhases(QWidget):
 # ---------------------------------------------------------------------------------------------- cartes chiffrées
 class CarteChiffre(Verre):
     def __init__(self, titre, parent=None):
-        super().__init__(parent, padding=(20, 16, 20, 16))
+        super().__init__(parent, padding=(16, 14, 12, 14))
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(3)
         self.titre = texte(titre, 12.5, DB, role="discret")
-        self.valeur = texte("—", 21, B, chiffres=True)
+        self.valeur = texte("—", 19, B, chiffres=True)
         self.sous = texte("", 12.5, role="tres_discret", retour=True)
+        self.sous.setMinimumWidth(1)          # passe à la ligne : quatre cartes de front
         v.addWidget(self.titre)
         v.addWidget(self.valeur)
         v.addWidget(self.sous)
@@ -1059,15 +1060,16 @@ class PageBatterie(Page):
         vt.setContentsMargins(0, 0, 0, 0)
         self.tableau = TableauPhases()
         vt.addWidget(self.tableau)
-        self.colonne.addWidget(self.c_tab)
+        from .depliant import Mosaique, rendre_repliable           # 1.6
+        rendre_repliable(self.c_tab, "Phases de charge", "journal")
         # conso
         self.c_conso = Verre(padding=(18, 16, 18, 12), survol=False)
         vw = QVBoxLayout(self.c_conso)
         vw.setContentsMargins(0, 0, 0, 0)
         vw.setSpacing(8)
         self.w_inst = Puce("—")
-        vw.addLayout(ligne(8, etiquette("Consommation (W)"), None, self.w_inst, espace=10))
         self.conso = CourbeConso()
+        vw.addWidget(self.w_inst, 0, Qt.AlignmentFlag.AlignLeft)
         vw.addWidget(self.conso)
         boite = QWidget()
         self.stats = Flot(boite, 8)          # puces qui passent à la ligne (jamais plus larges que la page)
@@ -1078,7 +1080,10 @@ class PageBatterie(Page):
         for x in (self.p_dech, self.p_charge, self.p_wh, self.p_sans):
             self.stats.addWidget(x)
         vw.addWidget(boite)
-        self.colonne.addWidget(self.c_conso)
+        rendre_repliable(self.c_conso, "Consommation", "eclair")
+        self.g_detail = Mosaique()
+        self.g_detail.ajouter(self.c_tab, self.c_conso)
+        self.colonne.addWidget(self.g_detail)
         self.colonne.addStretch(1)
         # liaisons
         self.courbe.vue_changee.connect(self.conso.suivre)
@@ -1091,7 +1096,7 @@ class PageBatterie(Page):
         self.etat_niveau = None
 
     def cartes(self):
-        return [self.tete, self.c_courbe, *self.g_cartes.elements, self.c_tab, self.c_conso]
+        return [self.tete, self.c_courbe, *self.g_cartes.elements, *self.g_detail.tuiles()]
 
     LARGEUR_ENTETE = 790          # testeur 04/12 n° 12 : en dessous (fenêtre 1000×700, 960×640), entête sur 2 rangs
 
@@ -1182,6 +1187,8 @@ class PageBatterie(Page):
         self.maj_txt.setText(f"{len(d['pts'])} relevés · mis à jour à {time.strftime('%H:%M')}")
         self._entete()
         self._cartes()
+        n = len(self.d["phases"])
+        self.c_tab.volet.entete.set_resume("charges et décharges", None, str(n))
         self._stats()
 
     def _choisir_phase(self, i):
@@ -1277,14 +1284,17 @@ class PageBatterie(Page):
             for x in (self.p_dech, self.p_charge, self.p_wh, self.p_sans):
                 x.hide()
             self.w_inst.set("conso indisponible")
+            self.c_conso.volet.entete.set_resume("mesure indisponible", None, "—")
             return
         de, ch = c["decharge"], c["charge"]
         i = c["instantane"]
         if i["mesure"] and i["w"] is not None:
             self.w_inst.set(f"{F.nombre(i['w'], 1)} W · {ETAT_TEXTE.get(i['etat'], i['etat'] or '')}",
                             "ok" if i["etat"] == "charge" else "info")
+            self.c_conso.volet.entete.set_resume(ETAT_TEXTE.get(i["etat"], i["etat"] or ""), None, f"{F.nombre(i['w'], 1)} W")
         else:
             self.w_inst.set("sur secteur : pas de mesure", None)
+            self.c_conso.volet.entete.set_resume("sur secteur, pas de mesure", None, "—")
         if de["n"]:
             self.p_dech.set(f"Sur batterie : {F.nombre(de['moyenne'], 1)} W en moyenne · {F.nombre(de['min'], 1)} "
                             f"à {F.nombre(de['max'], 1)} W", "info")

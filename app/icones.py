@@ -33,6 +33,7 @@ TRACES = {
     "lien": '<path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/>',
     "sauvegarde": '<path d="M5 3.5h11l3.5 3.5v13.5h-14.5z"/><path d="M8 3.5v5h7v-5M8 20.5v-6h8v6"/>',
     "dns": '<circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
+    "chevron": '<path d="m9 5.5 6.5 6.5L9 18.5"/>',
     "croix": '<path d="M6 6l12 12M18 6 6 18"/>',
     "fleche": '<path d="M5 12h14M13 6l6 6-6 6"/>',
     # réseau maillé (appareil sans réseau / Tailscale) : dessin simple à 5 nœuds, pas le logo de Tailscale

@@ -95,6 +95,7 @@ def test_cartes_avec_valeurs_nulles(app):
                        "ram_total_mo": None, "ram_utilisee_mo": None, "cpu": [], "ram": [
                            {"nom": "x", "service": None, "utilisateur": None, "nb": 1, "cpu_pct": None, "ram_mo": None,
                             "ram_pct": None}]})
+    p.c_gourmands.volet.basculer(True, animer=False)  # 1.6 : tuile fermée au départ
     assert p.c_gourmands.c_cpu.vide.isVisibleTo(p) and p.c_gourmands.c_ram.lignes[0].val.text() == "—"
     vide = {"heure": None, "h": 6, "pas_s": None, "depuis": None, "actuel": {"rx_os": None, "tx_os": None, "sur_s": None},
             "interfaces": [], "points": [], "jour": {"rx_o": None, "tx_o": None},

@@ -362,15 +362,8 @@ class _Carte(Verre):
         self.v = QVBoxLayout(self)
         self.v.setContentsMargins(0, 0, 0, 0)
         self.v.setSpacing(8)
-        tete = QHBoxLayout()
-        tete.setSpacing(10)
-        self.icone = Icone(icone, 34)
-        tete.addWidget(self.icone)
-        tete.addWidget(etiquette(titre))
-        tete.addStretch(1)
+        # 1.6 : l'état (puce) et le résumé sont sur la tuile ; le texte complet est dans le panneau
         self.puce = Puce("…", None)
-        tete.addWidget(self.puce)
-        self.v.addLayout(tete)
         self.resume = texte("En attente de la première lecture…", 13.5, role="discret", retour=True)
         self.v.addWidget(self.resume)
         self.contenu_carte = QWidget()
@@ -381,6 +374,9 @@ class _Carte(Verre):
         self.absent = texte("", 13, role="discret", retour=True)
         self.absent.hide()
         self.v.addWidget(self.absent)
+        from .depliant import rendre_repliable
+        rendre_repliable(self, titre, icone, bas=(self.puce,))
+        self.icone = self.volet.entete.icone
 
     def entete(self, d, installe=True):
         r = d["resume"]
@@ -388,6 +384,7 @@ class _Carte(Verre):
         self.icone.set(ton=_ton(r["niveau"]) if r["niveau"] != "ok" else None)
         self.resume.setText(r["texte"] or "—")
         definir_ton(self.resume, None)
+        self.volet.signaler(installe and r["niveau"] in ("attention", "panne"))
         self.contenu_carte.setVisible(installe)
         self.absent.setVisible(not installe)
         if not installe:
@@ -403,7 +400,7 @@ class _Carte(Verre):
 # ---------------------------------------------------------------------------------------------- cartes
 class CarteSecurite(_Carte):
     def __init__(self, parent=None):
-        super().__init__("Sécurité SSH · 7 derniers jours", "cadenas", parent)
+        super().__init__("Connexions ssh", "cadenas", parent)
         chiffres = QHBoxLayout()
         chiffres.setSpacing(28)
         self.c_ok = Chiffre("Réussies", 28)
@@ -431,6 +428,8 @@ class CarteSecurite(_Carte):
         if not d["installe"]:
             return
         t, r = d["total"], d["recent"]
+        self.volet.entete.set_resume(f"refus sur 24 h  ·  {F.nombre(r['reussies_24h'])} connexions", None,
+                                     F.nombre(r["refus_24h"]))
         self.c_ok.set(F.nombre(t["reussies"]), f"{F.nombre(r['reussies_24h'])} sur 24 h")
         self.c_refus.set(F.nombre(t["refusees"]), f"{F.nombre(r['refus_24h'])} sur 24 h",
                          "attention" if (t["refusees"] or 0) > 0 else None)
@@ -499,6 +498,9 @@ class CarteMajsys(_Carte):
 
     def set(self, d):
         self.entete(d, True)
+        secu = d["nb_securite"]
+        self.volet.entete.set_resume(f"à installer  ·  dont {F.nombre(secu)} de sécurité" if secu else "à installer",
+                                     None, F.nombre(d["nb"]))
         self.c_nb.set(F.nombre(d["nb"]))
         self.c_secu.set(F.nombre(d["nb_securite"]), "", "attention" if d["nb_securite"] else None)
         j = d["securite_plus_vieille_j"]
@@ -528,7 +530,7 @@ class CarteMajsys(_Carte):
 
 class CarteDisque(_Carte):
     def __init__(self, parent=None):
-        super().__init__("Santé du disque (SMART)", "disque", parent)
+        super().__init__("Santé du disque", "disque", parent)
         self.modele = texte("", 14, DB)
         self.vc.addWidget(self.modele)
         h = QHBoxLayout()
@@ -570,6 +572,8 @@ class CarteDisque(_Carte):
         self.usure.setText(f"{F.nombre(u)} %" if u is not None else "—")
         definir_ton(self.usure, "panne" if u is not None and u >= USURE_ALERTE else None)
         tc = x["temperature_c"]
+        self.volet.entete.set_resume("d'usure" + (f"  ·  {F.nombre(tc)} °C" if tc is not None else ""), None,
+                                     f"{F.nombre(u)} %" if u is not None else "—")
         self.c_temp.set(f"{F.nombre(tc)} °C" if tc is not None else "—", "",
                         "attention" if tc is not None and tc >= 70 else None)
         e = x["erreurs_media"]
@@ -592,38 +596,31 @@ class CarteDisque(_Carte):
 
 # ---------------------------------------------------------------------------------------------- page
 class PageSysteme(Page):
-    titre = "Système"
+    titre = "Sécurité"
     sous_titre = "Sécurité ssh, mises à jour Debian et santé du disque du serveur"
     _fin = Signal()
 
     def __init__(self, connexion=None, parent=None, suivi=None):
         super().__init__(parent)
         self.cnx = connexion
-        tete = Verre(padding=(22, 14, 22, 14), survol=False)
+        tete = QWidget()                             # 1.6 : simple ligne, plus de carte
         h = QHBoxLayout(tete)
-        h.setContentsMargins(0, 0, 0, 0)
+        h.setContentsMargins(14, 0, 12, 4)
         h.setSpacing(12)
-        h.addWidget(Icone("bouclier", 40))
-        v = QVBoxLayout()
-        v.setSpacing(0)
-        self.titre_tete = texte("Système du serveur", 16, B)
         self.info = LabelElide("Lecture seule : rien n'est installé ni lancé depuis Monitoring.")
         self.info.setFont(texte("", 13).font())
         definir_role(self.info, "discret")
-        v.addWidget(self.titre_tete)
-        v.addWidget(self.info)
-        h.addLayout(v, 1)
+        h.addWidget(self.info, 1)
         self.b_actualiser = Bouton("Actualiser", "normal", "rafraichir", petit=True)
         self.b_actualiser.clicked.connect(self.actualiser)
         h.addWidget(self.b_actualiser, 0, Qt.AlignmentFlag.AlignVCenter)
         self.colonne.addWidget(tete)
         self.c_securite = CarteSecurite()
-        self.colonne.addWidget(self.c_securite)
-        self.grille = GrilleSouple(430, 14, 2)
         self.c_majsys = CarteMajsys()
         self.c_disque = CarteDisque()
-        self.grille.ajouter(self.c_majsys)
-        self.grille.ajouter(self.c_disque)
+        from .depliant import Mosaique
+        self.grille = Mosaique()
+        self.grille.ajouter(self.c_securite, self.c_majsys, self.c_disque)
         self.colonne.addWidget(self.grille)
         self.colonne.addStretch(1)
         self.cartes_quoi = {"securite": self.c_securite, "majsys": self.c_majsys, "disque": self.c_disque}
@@ -635,6 +632,9 @@ class PageSysteme(Page):
         self._t_visible.timeout.connect(self.suivi.lire)
         for quoi, d in list(self.suivi.donnees.items()):
             self.poser(quoi, d)
+
+    def cartes(self):
+        return self.grille.tuiles()
 
     def actualiser(self):
         if self.suivi.lire():

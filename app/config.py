@@ -8,6 +8,10 @@ Hors Windows (essais) : MONITORING_DOSSIER si défini, sinon ~/.config/Monitorin
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
+
+EXEMPLE = "100.64.0.10"            # adresse mise à la place de la vraie dans les versions publiées sur GitHub
+CLES_EXEMPLE = ("cloud", "tableau_agents")        # seules clés jamais reprises d'un exemple (relais, brouillon… : intacts)
 
 DEFAUTS = {
     "relais": "http://100.64.0.10:8095",
@@ -49,6 +53,15 @@ def chemin() -> Path:
     return dossier() / "config.json"
 
 
+def est_exemple(v) -> bool:
+    """Adresse d'exemple (code publié sur GitHub) : jamais écrite dans config.json, jamais reprise."""
+    try:
+        h = urlsplit(v.strip()).hostname or "" if isinstance(v, str) else ""
+    except ValueError:
+        return False
+    return h == EXEMPLE or "tailnet-exemple" in h.split(".")
+
+
 def lire() -> dict:
     """Réglages complétés par les valeurs par défaut ; un fichier illisible ne fait jamais planter l'appli."""
     conf = dict(DEFAUTS)
@@ -57,7 +70,7 @@ def lire() -> dict:
         if isinstance(brut, dict):
             # J8 : les cases (booléens) sont gardées aussi ; une valeur du mauvais type garde le défaut
             conf.update({k: v for k, v in brut.items()
-                         if (isinstance(v, bool) if isinstance(DEFAUTS.get(k), bool)
+                         if not (k in CLES_EXEMPLE and est_exemple(v)) and (isinstance(v, bool) if isinstance(DEFAUTS.get(k), bool)
                              else isinstance(v, str) or (k not in DEFAUTS and isinstance(v, bool)))})
     except (OSError, ValueError):
         pass
@@ -72,8 +85,21 @@ def ecrire(conf: dict) -> None:
     d = dossier()
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / "config.json.tmp"
+    conf = {k: v for k, v in conf.items() if not (k in CLES_EXEMPLE and est_exemple(v))}
     tmp.write_text(json.dumps(conf, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, chemin())
+
+
+def ancrer(conf: dict) -> None:
+    """1.6 : écrit une fois dans config.json les adresses qui n'y sont pas encore, pour qu'une version publiée sur
+    GitHub (adresses d'exemple dans le code) garde celles de ce PC."""
+    try:
+        brut = json.loads(chemin().read_text(encoding="utf-8"))
+        if isinstance(brut, dict) and est_configure(brut) and \
+                any(not brut.get(k) and not est_exemple(conf.get(k)) for k in CLES_EXEMPLE):
+            ecrire(conf)
+    except (OSError, ValueError):
+        pass
 
 
 def est_configure(conf: dict) -> bool:
@@ -94,7 +120,9 @@ def emplacements_relais_json():
     sous = ["", "tension_servs", "distant", "tension_servs/distant"]
     liste = [b / s / "relais.json" for b in bases for s in sous]
     if os.name == "nt":
-        liste.insert(0, Path(PARTAGE_RELAIS))     # le partage du serveur d'abord : son adresse est à jour
+        from .adresses import relais_json              # 1.6 : serveur réglé sur ce PC
+        liste.insert(0, Path(PARTAGE_RELAIS))
+        liste.insert(0, Path(relais_json()))     # le partage du serveur d'abord : son adresse est à jour
     return liste
 
 

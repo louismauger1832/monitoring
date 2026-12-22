@@ -48,8 +48,10 @@ CALME_IMAGES = 18                # images de suite sous le seuil de vitesse avan
 # ---------------------------------------------------------------------------------------------- données
 def adresse_tableau(conf):
     """Tableau de bord des agents sur le serveur (config « tableau_agents »)."""
-    base = ((conf or {}).get("tableau_agents") or config.DEFAUTS.get("tableau_agents")
-            or "http://100.64.0.10:8489/").strip()
+    from .adresses import tableau
+    base = ((conf or {}).get("tableau_agents") or "").strip()
+    if not base or config.est_exemple(base) or base == config.DEFAUTS["tableau_agents"]:
+        base = tableau(conf or {})                  # 1.6 : même serveur que le relais
     base = base.split("#")[0]
     if not base.endswith("/"):
         base += "/"

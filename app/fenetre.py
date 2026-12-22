@@ -45,18 +45,28 @@ PAGES = [
     ("sites", "Sites", "sites"),
     ("services", "Services", "services"),
     ("tailscale", "Tailscale", "tailscale"),
-    ("serveur", "Serveur et ssh", "serveur"),
-    ("systeme", "Système", "bouclier"),           # v0.8 (J9 lot A)
+    ("serveur", "Machine", "serveur"),
+    ("systeme", "Sécurité", "bouclier"),           # v0.8 (J9 lot A)
     ("journaux", "Journaux", "journal"),
     ("incidents", "Incidents", "alerte"),
     ("historique", "Historique", "horloge"),      # v0.7 lot 1
     ("batterie", "Batterie", "batterie"),
     ("cloud", "Cloud", "cloud"),
-    ("monitoring", "Monitoring", "toile"),        # v0.9.2 (J10 lot K) : agents Claude en toile
+    ("monitoring", "Agents Claude", "toile"),        # v0.9.2 (J10 lot K) : agents Claude en toile
     ("notes", "Bloc-notes", "crayon"),            # 18/12/2026 : note pour Claude (POST /v2/note)
     ("admin", "Admin", "terminal"),               # v0.7 lot 2
     ("parametres", "Paramètres", "reglages"),     # v0.7 lot 3
 ]
+# 1.6 (Louis, 22/12/2026 : « trop d'onglets à gauche ») : 5 entrées, dont 4 menus qui se déroulent au survol ou au clic.
+# (clé, libellé, icône, pages) ; sans pages : l'entrée EST la page. Paramètres : bouton rond en bas.
+GROUPES = [
+    ("ensemble", "Vue d'ensemble", "ensemble", ()),
+    ("g_sites", "Sites et services", "sites", ("sites", "services")),
+    ("g_serveur", "Serveur", "serveur", ("serveur", "systeme", "tailscale", "batterie")),
+    ("g_activite", "Activité", "journal", ("journaux", "incidents", "historique")),
+    ("g_outils", "Outils", "terminal", ("cloud", "monitoring", "notes", "admin")),
+]
+GRAVITE_TON = {"panne": 0, "attention": 1, "gardien": 2, "travaux": 3}
 
 
 # ---------------------------------------------------------------------------------------------- sondage
@@ -93,15 +103,18 @@ class Sondeur(QObject):
 
 # ---------------------------------------------------------------------------------------------- navigation
 class ElementNav(QAbstractButton):
-    def __init__(self, cle, libelle, icone, parent=None):
+    def __init__(self, cle, libelle, icone, parent=None, genre="page"):
+        """genre (1.6) : « page » (entrée seule), « groupe » (menu avec chevron) ou « enfant » (page d'un menu)."""
         super().__init__(parent)
-        self.cle, self.icone = cle, icone
+        self.cle, self.icone, self.genre = cle, icone, genre
+        self.apparition = 1.0             # enfant : opacité pendant que le menu se déroule
+        self.angle = 0.0                  # groupe : chevron (0 = replié, 90 = déroulé)
         self.setText(libelle)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(44)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setFont(theme.police(14, DB))
+        self.setFont(theme.police(13.5 if genre == "enfant" else 14, DB))
         self._survol = 0.0
         self.ton = None
 
@@ -147,6 +160,9 @@ class ElementNav(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect())
+        enfant = self.genre == "enfant"
+        if enfant and self.apparition < 1:
+            p.setOpacity(max(0.0, min(1.0, self.apparition)))
         if not self.isChecked() and self._survol > 0:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(alpha(t["survol"], t["survol"].alphaF() * 1.3 * self._survol))
@@ -155,16 +171,24 @@ class ElementNav(QAbstractButton):
             coul = QColor("#ffffff")
         else:
             coul = melange(t["discret"], t["texte"], self._survol)
-        icones.dessiner(p, self.icone, QRectF(16, r.center().y() - 9.5, 19, 19), coul)
+        c_ic = 17 if enfant else 19
+        x_txt = 62 if enfant else 46
+        icones.dessiner(p, self.icone, QRectF(34 if enfant else 16, r.center().y() - c_ic / 2, c_ic, c_ic), coul)
+        if self.genre == "groupe":
+            from .depliant import dessiner_chevron
+            dessiner_chevron(p, QPointF(r.right() - 18, r.center().y()), self.angle, coul)
         p.setPen(coul)
         p.setFont(self.font())
         from PySide6.QtGui import QFontMetrics
-        largeur = int(r.width() - 46 - (28 if self.ton and self.ton != "ok" else 12))
-        txt = QFontMetrics(self.font()).elidedText(self.text(), Qt.TextElideMode.ElideRight, largeur)
-        p.drawText(QRectF(46, 0, largeur, r.height()), Qt.AlignmentFlag.AlignVCenter, txt)
+        groupe = self.genre == "groupe"       # son point d'état est sur l'icône : le libellé reste entier
+        largeur = int(r.width() - x_txt - (28 if groupe else 28 if self.ton and self.ton != "ok" else 12))
+        if groupe and QFontMetrics(self.font()).horizontalAdvance(self.text()) > largeur:
+            p.setFont(theme.police(12.5, DB))           # barre étroite : un peu plus petit plutôt que coupé
+        txt = p.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, largeur)
+        p.drawText(QRectF(x_txt, 0, largeur, r.height()), Qt.AlignmentFlag.AlignVCenter, txt)
         if self.ton and self.ton != "ok":
             c = theme.ton(self.ton)
-            centre = QPointF(r.right() - 18, r.center().y())
+            centre = QPointF(34, r.center().y() - 8) if groupe else QPointF(r.right() - 18, r.center().y())
             if self.isChecked():
                 # B7 : sur le fond bleu-violet de l'élément actif, le point (violet surtout, en clair) se perdait :
                 # pastille blanche pleine dessous, le point de couleur dedans
@@ -178,10 +202,16 @@ class ElementNav(QAbstractButton):
 
 
 class Nav(Verre):
+    """1.6 : 5 entrées. Un menu se déroule au clic (il reste ouvert) ou au survol (il se replie quand la souris quitte
+    la barre). Au repos, un seul menu est ouvert : `repos`, celui de la page affichée ou le dernier cliqué. Au survol,
+    seuls les menus placés SOUS le pointeur se replient : ce que l'on vise ne bouge jamais sous la souris."""
     choisi = Signal(str)
+    DELAI_SURVOL_MS = 110
+    DELAI_SORTIE_MS = 320
 
     def __init__(self, parent=None):
         super().__init__(parent, padding=(12, 18, 12, 14), survol=False)
+        from .anim import FiletSurvol, Ressort
         self.setFixedWidth(250)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -200,63 +230,234 @@ class Nav(Verre):
         marque.addStretch(1)
         v.addLayout(marque)
         v.addSpacing(14)
-        self.elements = {}
-        for cle, lib, ic in PAGES:
-            el = ElementNav(cle, lib, ic)
-            el.clicked.connect(lambda _=False, c=cle: self.choisir(c))
-            self.elements[cle] = el
-            v.addWidget(el)
-            if cle == "serveur":
-                v.addSpacing(10)
-                self.sep_y = None
-        v.addStretch(1)
+        self.zone = QWidget()                 # place réservée : entrées et pages y sont posées à la main (_placer)
+        self.zone.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        v.addWidget(self.zone, 1)
         bas = QHBoxLayout()
         bas.setContentsMargins(6, 0, 6, 0)
         bas.setSpacing(8)
         self.b_theme = BoutonRond("soleil", 38, "Thème clair / sombre")
-        self.b_reglages = BoutonRond("reglages", 38, "Relais et jeton")
+        self.b_reglages = BoutonRond("reglages", 38, "Paramètres")
+        self.b_reglages.setCheckable(True)
+        self.b_reglages.setAccessibleName("Paramètres")
+        self.b_reglages.clicked.connect(lambda: self.choisir("parametres"))
         bas.addWidget(self.b_theme)
         bas.addWidget(self.b_reglages)
         bas.addStretch(1)
         self.version = texte(f"v{VERSION}", 11.5, role="tres_discret")
         bas.addWidget(self.version)
         v.addLayout(bas)
+        infos = {c: (l, i) for c, l, i in PAGES}
+        self.elements = {}                    # page -> élément (Paramètres : le bouton rond)
+        self.groupes = {}                     # menu -> élément d'en-tête
+        self.pages_de, self.groupe_de, self._r_ouv = {}, {}, {}
+        for cle, lib, ic, pages in GROUPES:
+            if not pages:
+                el = self.elements[cle] = ElementNav(cle, lib, ic, self)
+                el.clicked.connect(lambda _=False, c=cle: self.choisir(c))
+                continue
+            g = self.groupes[cle] = ElementNav(cle, lib, ic, self, "groupe")
+            g.clicked.connect(lambda _=False, c=cle: self._clic_groupe(c))
+            g.installEventFilter(self)
+            self.pages_de[cle] = pages
+            self._r_ouv[cle] = Ressort(self, 0.0, 300, 34.6, quand=lambda _v: self._placer())
+            for c in pages:
+                el = self.elements[c] = ElementNav(c, *infos[c], self, "enfant")
+                el.clicked.connect(lambda _=False, c=c: self.choisir(c))
+                el.hide()
+                self.groupe_de[c] = cle
+        self.elements["parametres"] = self.b_reglages
+        self.repos = None
+        self.ouverts = set()
         self.courant = None
+        self._ancre = None        # élément qui porte la pilule
         self._pilule = None       # QRectF animé
+        self._depart = None
+        self._k = 1.0
         self._anim = None
+        self._vise = None
+        self._t_survol = QTimer(self)
+        self._t_survol.setSingleShot(True)
+        self._t_survol.timeout.connect(self._survoler)
+        self._t_sortie = QTimer(self)
+        self._t_sortie.setSingleShot(True)
+        self._t_sortie.timeout.connect(self.refermer)
+        self._filet = FiletSurvol(self, self._t_sortie.start)
+        self._t_sortie.setInterval(self.DELAI_SORTIE_MS)
 
+    # -------------------------------------------------------------- menus
+    def _hauteurs(self):
+        """(entrée, page d'un menu, écart) : tout tient même avec tous les menus déroulés, jusqu'à 28 px par page."""
+        nb_e, nb_p = len(GROUPES), len(self.groupe_de)
+        k = max(.74, min(1.0, self.zone.height() / (nb_e * 48 + nb_p * 38)))
+        return round(44 * k), round(36 * k), 2 if k < .9 else 4
+
+    def _total(self, ouverts):
+        h, hp, e = self._hauteurs()
+        return len(GROUPES) * (h + e) + sum(len(self.pages_de[g]) * (hp + 2) for g in ouverts)
+
+    def _placer(self):
+        z = self.zone.geometry()
+        h, hp, ecart = self._hauteurs()
+        y = float(z.top())
+        for cle, _l, _i, pages in GROUPES:
+            tete = self.groupes.get(cle) or self.elements[cle]
+            if tete.height() != h:
+                tete.setFixedHeight(h)
+            tete.setGeometry(z.left(), round(y), z.width(), h)
+            y += h + ecart
+            if not pages:
+                continue
+            o = max(0.0, min(1.0, self._r_ouv[cle].valeur))
+            tete.angle = 90 * o
+            tete.update()
+            for i, c in enumerate(pages):
+                el = self.elements[c]
+                if el.height() != hp:
+                    el.setFixedHeight(hp)
+                el.setGeometry(z.left(), round(y + i * (hp + 2) * o - (1 - o) * 6), z.width(), hp)
+                el.apparition = max(0.0, 1.6 * o - .6)
+                el.setVisible(o > .02)
+                el.update()
+            y += len(pages) * (hp + 2) * o
+        self._poser_pilule()
+
+    def _ouvrir(self, ouverts, animer=True, garder=None):
+        """`garder` : menu demandé à l'instant. Fenêtre basse : la place manque, les autres se replient."""
+        self.ouverts = set(ouverts)
+        for g in sorted(self.ouverts, key=lambda x: (x == garder, x == self.repos)):
+            if self._total(self.ouverts) <= self.zone.height() or len(self.ouverts) == 1:
+                break
+            self.ouverts.discard(g)
+        for g, r in self._r_ouv.items():
+            v = 1.0 if g in self.ouverts else 0.0
+            if animer and self.isVisible():
+                if r.cible != v:
+                    r.vers(v)
+            elif r.valeur != v or r.cible != v:
+                r.poser(v)
+            self.groupes[g].setAccessibleDescription("Déroulé" if v else "Replié")
+        self._placer()
+        self._viser_pilule(animer)
+        self.maj_tons()
+
+    def refermer(self):
+        """Souris sortie de la barre : il ne reste que le menu de repos."""
+        voulu = {self.repos} if self.repos else set()
+        if self.ouverts != voulu:
+            self._ouvrir(voulu)
+
+    def _clic_groupe(self, g):
+        self._t_survol.stop()
+        if g in self.ouverts and self.repos == g:
+            self.repos = None                          # deuxième clic : replié
+            self._ouvrir(self.ouverts - {g})
+        else:
+            self.repos = g                             # déroulé (ou déjà déroulé par le survol : il reste)
+            self._ouvrir(self.ouverts | {g} if self.underMouse() else {g}, garder=g)
+
+    def _survoler(self):
+        g = self._vise
+        if g is None or g in self.ouverts:
+            return
+        ordre = list(self.groupes)
+        dessous = ordre[ordre.index(g) + 1:]
+        voulu = {x for x in self.ouverts if x not in dessous or x == self.repos} | {g}
+        if self._total(voulu) > self.zone.height():    # fenêtre basse : on ne replie que ce qui est dessous…
+            voulu -= set(dessous)
+            if self._total(voulu) > self.zone.height():
+                return                                 # … sinon le menu visé sauterait sous la souris : au clic seulement
+        self._ouvrir(voulu, garder=g)
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == QEvent.Type.Enter and isinstance(obj, ElementNav):
+            self._vise = obj.cle
+            self._t_survol.start(self.DELAI_SURVOL_MS)
+        elif t == QEvent.Type.Leave and isinstance(obj, ElementNav):
+            self._t_survol.stop()
+        return False
+
+    def enterEvent(self, e):
+        self._t_sortie.stop()
+        self._filet.armer()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._filet.desarmer()
+        self._t_survol.stop()
+        self._t_sortie.start()
+        super().leaveEvent(e)
+
+    def maj_tons(self):
+        """Un menu replié montre le point de sa page la plus grave ; déroulé, chaque page montre le sien."""
+        for g, el in self.groupes.items():
+            tons = [self.elements[c].ton for c in self.pages_de[g] if self.elements[c].ton in GRAVITE_TON]
+            el.set_ton(min(tons, key=GRAVITE_TON.get) if tons and g not in self.ouverts else None)
+
+    # -------------------------------------------------------------- page choisie et pilule
     def choisir(self, cle, animer=True):
-        for c, el in self.elements.items():
-            el.setChecked(c == cle)
-        cible = QRectF(self.elements[cle].geometry())
+        change = cle != self.courant
+        self.courant = cle
+        if change:
+            g = self.groupe_de.get(cle)
+            self.repos = g
+            dedans = self.underMouse() and animer
+            self._ouvrir((self.ouverts | {g} if dedans else {g}) if g else (self.ouverts if dedans else ()), animer)
+        self._viser_pilule(animer)
+        if change:
+            self.choisi.emit(cle)
+
+    def _porteur(self):
+        """La page affichée, ou l'en-tête de son menu s'il est replié."""
+        g = self.groupe_de.get(self.courant)
+        return self.groupes[g] if g and g not in self.ouverts else self.elements[self.courant]
+
+    def _viser_pilule(self, animer=True):
+        if self.courant is None:
+            return
+        el = self._porteur()
+        meme = el is self._ancre
+        self._ancre = el
+        for x in (*self.elements.values(), *self.groupes.values()):
+            x.setChecked(x is el)
         if self._pilule is None or not animer or not self.isVisible():
             stopper(self._anim)   # J9 C3 : une glissade en cours ne doit pas ramener la pilule ailleurs
             self._anim = None
-            self._pilule = cible
-            self.update()
-        else:
-            depart = QRectF(self._pilule)
+            self._k = 1.0
+            self._poser_pilule()
+        elif not meme:
+            self._depart = QRectF(self._pilule)
             stopper(self._anim)
-            self._anim = anim_valeur(self, 0.0, 1.0, 520, REBOND,
-                                     lambda k: self._glisse(depart, cible, float(k)))
-        if cle != self.courant:
-            self.courant = cle
-            self.choisi.emit(cle)
+            self._k = 0.0
+            self._anim = anim_valeur(self, 0.0, 1.0, 520, REBOND, self._glisse)
 
-    def _glisse(self, a, b, k):
-        self._pilule = QRectF(a.x() + (b.x() - a.x()) * k, a.y() + (b.y() - a.y()) * k,
-                              a.width() + (b.width() - a.width()) * k, a.height())
+    def _glisse(self, k):
+        self._k = float(k)
+        self._poser_pilule()
+
+    def _poser_pilule(self):
+        """Pilule sur son élément, même pendant qu'un menu se déroule (l'élément bouge, elle le suit)."""
+        if self._ancre is None:
+            return
+        b, a, k = QRectF(self._ancre.geometry()), self._depart, self._k
+        self._pilule = b if a is None or k == 1.0 else QRectF(
+            a.x() + (b.x() - a.x()) * k, a.y() + (b.y() - a.y()) * k,
+            max(1.0, a.width() + (b.width() - a.width()) * k), max(1.0, a.height() + (b.height() - a.height()) * k))
         self.update()
+
+    def _tout_replacer(self):
+        self.layout().activate()
+        self._placer()
+        self._viser_pilule(False)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        if self.courant:
-            QTimer.singleShot(0, lambda: self.choisir(self.courant, animer=False))
+        self._tout_replacer()
 
     def showEvent(self, e):
         super().showEvent(e)
-        if self.courant:
-            QTimer.singleShot(0, lambda: self.choisir(self.courant, animer=False))
+        self._tout_replacer()
 
     def paintEvent(self, e):
         super().paintEvent(e)
@@ -266,6 +467,8 @@ class Nav(Verre):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self._pilule
+        if self._ancre is not None and getattr(self._ancre, "apparition", 1.0) < 1 and self._k == 1.0:
+            p.setOpacity(max(0.0, min(1.0, self._ancre.apparition)))
         for i in range(5):
             k = (i + 1) / 5
             rr = r.adjusted(-3 * k, 3 + 2 * k, 3 * k, 4 + 6 * k)
@@ -411,7 +614,8 @@ class EcranAttente(EcranCentre):
         self.orbe.set_ton("hors_ligne" if genre != "jeton" else "panne")
         self.titre.setText("Jeton refusé" if genre == "jeton" else "Relais injoignable")
         conseil = "\nNouvel essai automatique toutes les 5 s."
-        if genre != "jeton" and relais.rstrip("/") != config.DEFAUTS["relais"]:
+        if genre != "jeton" and relais.rstrip("/") != config.DEFAUTS["relais"] and \
+                config.EXEMPLE not in config.DEFAUTS["relais"]:          # version de GitHub : pas de vraie adresse à conseiller
             # 03/12/2026 : adresse ancienne (serveur Windows 100.64.0.24) reprise d'un vieux relais.json
             conseil += f"\nL'adresse du relais est {config.DEFAUTS['relais']} : corrige-la dans « Relais et jeton »."
         elif genre != "jeton":
@@ -572,7 +776,9 @@ class Fenetre(Fond):
         from .zone_notif import ZoneNotif
         self.zone_notif = ZoneNotif(self)      # icône près de l'horloge + alertes Windows (J7)
         from .mise_a_jour import MiseAJour
-        self.maj_auto = MiseAJour(self)
+        config.ancrer(self.conf)
+        self.maj_auto = MiseAJour(self, conf=self.conf)
+        self.maj_auto.progres.connect(self._maj_progres)                 # 1.6 : téléchargement depuis GitHub
         self.maj_auto.disponible.connect(self._version_disponible)
         self.maj_auto.quitter_demande.connect(self._quitter_pour_maj)     # lot O : MiseAJour.exe va installer
         self.maj_auto.termine.connect(self._maj_terminee)                 # lot O : MiseAJour.exe fini sans installer
@@ -668,7 +874,6 @@ class Fenetre(Fond):
 
         self.nav.choisi.connect(self._page_choisie)
         self.nav.b_theme.clicked.connect(self.basculer_theme)
-        self.nav.b_reglages.clicked.connect(lambda: self.ouvrir_reglages(False))
         self.page_courante = "ensemble"
 
         self.minuteur = QTimer(self)
@@ -692,16 +897,6 @@ class Fenetre(Fond):
             ap.setGeometry(self.rect())
         # barre latérale plus étroite sur les petites fenêtres (PC du lycée, fenêtre à moitié d'écran)
         self.nav.setFixedWidth(250 if self.width() >= 1150 else 236)
-        # v0.7 lot 3 : 12 onglets : plus serrés sur les fenêtres basses (sinon « Paramètres » touche les boutons du bas)
-        # bloc-notes (18/12/2026) : 15 onglets : un cran de plus sous 680 px (960 × 640, taille minimale)
-        haut_el = 44 if self.height() >= 820 else 40 if self.height() >= 730 else 35 if self.height() >= 680 else 30
-        if any(el.height() != haut_el for el in self.nav.elements.values()):
-            for el in self.nav.elements.values():
-                el.setFixedHeight(haut_el)
-            self.nav.layout().setSpacing(4 if haut_el >= 40 else 2)
-            self.nav.layout().activate()                 # géométrie à jour tout de suite : la pilule suit
-            if self.nav.courant:
-                self.nav.choisir(self.nav.courant, animer=False)
 
     # ------------------------------------------------------------------ cycle
     def demarrer(self):
@@ -751,8 +946,23 @@ class Fenetre(Fond):
         if premier or self.pile.currentWidget() is self.attente:
             self._montrer_page(self.page_courante, animer=True)
 
+    def _regler_cadence(self, *_):
+        """1.6 : animations à la fréquence de l'écran où se trouve la fenêtre."""
+        from .anim import regler_ecran
+        ecran = self.screen()
+        if ecran is not None:
+            regler_ecran(ecran.refreshRate())
+            if ecran is not getattr(self, "_ecran_suivi", None):
+                self._ecran_suivi = ecran
+                ecran.refreshRateChanged.connect(self._regler_cadence)
+
     def showEvent(self, e):
         super().showEvent(e)
+        self._regler_cadence()
+        wh = self.windowHandle()
+        if wh is not None and wh is not getattr(self, "_wh_suivi", None):
+            self._wh_suivi = wh
+            wh.screenChanged.connect(self._regler_cadence)
         if self.etat is not None:                    # testeur 04/12 n° 9 : rattrapage après la zone de notification
             visible = self.pages.get(self.page_courante)
             if visible is not None and getattr(visible, "_etat_vu", None) is not self.etat:
@@ -774,6 +984,9 @@ class Fenetre(Fond):
             self.b_maj.setToolTip(f"Version {v} prête dans le code du serveur, pas encore construite (tu as la "
                                   f"{VERSION}). Un clic : construction sur ce PC (5 à 10 min, Monitoring reste "
                                   "ouvert), puis installation et relance automatiques.")
+        elif getattr(self.maj_auto, "depuis_github", False):
+            self.b_maj.setToolTip(f"Version {v} publiée sur GitHub (tu as la {VERSION}). Un clic : téléchargement, "
+                                  "vérification, installation et relance automatiques.")
         else:
             self.b_maj.setToolTip(f"Version {v} prête sur le serveur (tu as la {VERSION}). L'appli se ferme, "
                                   "s'installe et se relance toute seule.")
@@ -782,7 +995,7 @@ class Fenetre(Fond):
             self.zone_notif.tray.showMessage("Nouvelle version de Monitoring", f"Version {v} prête : bouton "
                                              "« Mettre à jour » en haut de la fenêtre.")
 
-    def _mettre_a_jour(self):
+    def _mettre_a_jour(self, _coche=False, github=False):
         # J10 lot I : MiseAJour.exe (ou 2_installer.cmd /attendre) lancé dans un fil, puis sortie garantie de l'appli
         if getattr(self, "_maj_en_cours", False):       # lot O : clic pendant la préparation / la construction
             return
@@ -791,7 +1004,10 @@ class Fenetre(Fond):
             self.maj_auto.lance.connect(self._maj_lancee)
         self._b_maj_occupe(True)
         self.b_maj.setText("Préparation de la mise à jour…")
-        self.maj_auto.installer_en_fond()
+        self.maj_auto.installer_en_fond(github)
+
+    def _maj_progres(self, x):
+        self.b_maj.setText(f"Téléchargement {round(100 * x)} %" if x < 1 else "Vérification…")
 
     def _maj_lancee(self, ok):
         if ok and getattr(self.maj_auto, "a_construire", False):
@@ -886,6 +1102,7 @@ class Fenetre(Fond):
             for el in self.nav.elements.values():       # testeur : les points des onglets gardaient leur vert
                 if hasattr(el, "set_ton"):
                     el.set_ton("inconnu")
+            self.nav.maj_tons()
             # l'appli n'atteint plus le relais : pastilles des sites en icône Tailscale (appareil sans réseau)
             for p in self.pages.values():
                 if not p.hors_ligne:
@@ -950,6 +1167,7 @@ class Fenetre(Fond):
         n["tailscale"].set_ton("attention" if ts["dns_ok"] is False or serveur_absent else "ok")
         n["serveur"].set_ton("ok" if etat["ssh"]["actif"] in ("active", None) else "panne")
         n["ensemble"].set_ton({"attention": "attention", "panne": "panne"}.get(etat["resume"]["niveau"]))
+        self.nav.maj_tons()
 
     # ------------------------------------------------------------------ pages
     def _page_choisie(self, cle):
@@ -972,6 +1190,8 @@ class Fenetre(Fond):
         if self.etat is not None and getattr(page, "_etat_vu", None) is not self.etat:
             page.maj(self.etat)                          # page cachée pendant les dernières mesures : à jour avant d'apparaître
             page._etat_vu = self.etat
+        if avant_page is not page:
+            page.par_defaut()                            # 1.6 : tout replié, sauf ce qui a un problème
         # J8 (lot 4) : transition D « profondeur verre » (anim.ProfondeurVerre) : copie des pixels affichés (pas de
         # rendu) pour l'ancienne page, un seul rendu de la nouvelle à l'image suivante ; clic pendant le passage :
         # on repart de l'image à l'écran. Carte cliquée : la page apparaît à travers la carte qui grandit.

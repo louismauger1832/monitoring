@@ -41,6 +41,29 @@ def duree_ms(ms):
     return max(1, int(round(ms / VITESSE)))
 
 
+# ---------------------------------------------------------------------------------------------- cadence de l'écran
+# 1.6 (Louis, 22/12/2026 : « je veux que le site soit à 240 Hz constant », choix « 240 en mouvement ») : l'Horloge bat à
+# la fréquence de l'écran où se trouve la fenêtre (240 Hz → 4 ms), seulement pendant une animation.
+PERIODE_REPLI_MS = 16
+PERIODE_MIN_MS = 4            # 250 i/s : au-delà, un minuteur Qt en ms entières ne suit plus
+
+
+def periode_pour(hz):
+    """Période (ms entières) d'un écran à `hz` ; jamais plus lente que les 16 ms d'avant."""
+    if not hz or hz < 30:
+        return PERIODE_REPLI_MS
+    return max(PERIODE_MIN_MS, min(PERIODE_REPLI_MS, int(1000.0 / hz + .01)))
+
+
+def regler_ecran(hz):
+    """Fréquence de l'écran courant (Fenetre : à l'affichage et au changement d'écran)."""
+    Horloge.PERIODE_MS = periode_pour(hz)
+    Horloge.HZ = float(hz or 60)
+    h = Horloge._instance
+    if h is not None:
+        h.reprendre_cadence()
+
+
 # ---------------------------------------------------------------------------------------------- horloge partagée
 class _HorlogeBase(QObject):
     """Minuteur partagé. 03/12/2026 (testeur) : les abonnés sont gardés dans une liste et ceux dont le widget a été
@@ -117,9 +140,94 @@ class _HorlogeBase(QObject):
 
 
 class Horloge(_HorlogeBase):
-    """60 images/s : ressorts, transitions, ondes."""
-    PERIODE_MS = 16
+    """Ressorts, transitions, ondes : une image par rafraîchissement de l'écran (regler_ecran).
+
+    PC qui ne suit pas (images plus longues que la période) : la période s'allonge juste ce qu'il faut (16 ms au plus)
+    pour garder un rythme régulier ; la pleine cadence est retentée à l'animation suivante. `mesure` : (images/s,
+    pire écart en ms) de la dernière animation d'au moins 0,15 s."""
+    PERIODE_MS = PERIODE_REPLI_MS
+    HZ = 60.0
     _instance = None
+
+    def __init__(self):
+        super().__init__()
+        self.mesure = None
+        self._n = 0
+        self._debut = self._avant = 0.0
+        self._pire = 0.0
+        self._fenetre = []
+
+    def reprendre_cadence(self):
+        if self.t.isActive() and self.t.interval() != self.PERIODE_MS:
+            self.t.setInterval(self.PERIODE_MS)
+        self._fenetre = []
+
+    def abonner(self, fn):
+        if not self.t.isActive():
+            self._n = 0
+            self._pire = 0.0
+            self._fenetre = []
+            self._debut = self._avant = time.perf_counter()
+        super().abonner(fn)
+
+    def _tic(self):
+        maintenant = time.perf_counter()
+        ecart = (maintenant - self._avant) * 1000
+        self._avant = maintenant
+        self._n += 1
+        if self._n > 1:
+            self._pire = max(self._pire, ecart)
+            self._fenetre.append(ecart)
+        if len(self._fenetre) >= 12:
+            moyen = sum(self._fenetre) / len(self._fenetre)
+            self._fenetre = []
+            if moyen > 1.35 * self.t.interval() and self.t.interval() < PERIODE_REPLI_MS:
+                self.t.setInterval(min(PERIODE_REPLI_MS, int(math.ceil(moyen))))
+        duree = maintenant - self._debut
+        if self._n > 2 and duree >= .15:
+            self.mesure = (self._n / duree, self._pire)
+        super()._tic()
+
+
+class AnimValeur(QObject):
+    """Valeur animée d'une durée fixe, sur l'Horloge (1.6). Remplace QVariantAnimation, que Qt bat à ~60 i/s quoi que
+    fasse l'écran. Se détruit à la fin ou à l'arrêt ; `stop()` n'appelle pas `fini`."""
+
+    def __init__(self, parent, debut, fin, ms, courbe, quand, fini=None, delai=0):
+        super().__init__(parent)
+        self.a, self.b, self.ms, self.courbe = float(debut), float(fin), max(1, ms), courbe
+        self.quand, self.fini = quand, fini
+        self.t = -float(delai)
+        self.active = True
+        if delai <= 0:
+            quand(self.a)
+        Horloge.get().abonner(self._pas)
+
+    def _pas(self, dt):
+        if not self.active:
+            return
+        self.t += dt * 1000
+        if self.t < 0:
+            return
+        k = min(1.0, self.t / self.ms)
+        try:
+            self.quand(self.a + (self.b - self.a) * self.courbe.valueForProgress(k) if k < 1 else self.b)
+            if k >= 1 and self.active:
+                self.stop()
+                if self.fini:
+                    self.fini()
+        except RuntimeError:                      # widget détruit
+            self.stop()
+
+    def stop(self):
+        if not self.active:
+            return
+        self.active = False
+        Horloge.get().desabonner(self._pas)
+        try:
+            self.deleteLater()
+        except RuntimeError:
+            pass
 
 
 class HorlogeLente(_HorlogeBase):

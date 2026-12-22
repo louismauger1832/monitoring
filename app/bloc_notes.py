@@ -38,7 +38,7 @@ def message_erreur(e):
     if g in ("hors_ligne", "delai"):
         return "Pas de connexion au relais : la note est gardée ici, renvoie-la plus tard."
     if g == "jeton":
-        return "Jeton refusé par le relais : vérifie « Relais et jeton » (en bas à gauche)."
+        return "Jeton refusé par le relais : vérifie « Relais et jeton » (Paramètres)."
     if g == "trop_long":
         return f"Trop long : {client.NOTE_MAX} caractères au plus. Raccourcis la note ou coupe-la en deux."
     if g == "trop_de_notes":

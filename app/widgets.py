@@ -7,9 +7,7 @@ import math
 import time
 import weakref
 
-from PySide6.QtCore import (QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
-                            QPropertyAnimation, QParallelAnimationGroup, QSequentialAnimationGroup, QPauseAnimation,
-                            QEvent, QObject, QPoint, QRect)
+from PySide6.QtCore import (QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer, Signal, QEvent, QObject, QPoint, QRect)
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QImage, QLinearGradient, QPainter, QPainterPath,
                            QPen, QPixmap, QRadialGradient, QRegion, QTransform)
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel,
@@ -44,18 +42,9 @@ def stopper(a):
             pass
 
 
-def anim_valeur(parent, debut, fin, duree, courbe, quand, fini=None):
-    from .anim import duree_ms           # lot J : durée au rythme commun (anim.VITESSE)
-    a = QVariantAnimation(parent)
-    a.setStartValue(debut)
-    a.setEndValue(fin)
-    a.setDuration(duree_ms(duree))
-    a.setEasingCurve(courbe)
-    a.valueChanged.connect(quand)
-    if fini:
-        a.finished.connect(fini)
-    a.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
-    return a
+def anim_valeur(parent, debut, fin, duree, courbe, quand, fini=None, delai=0):
+    from .anim import AnimValeur, duree_ms           # lot J : durée au rythme commun (anim.VITESSE) ; 1.6 : Horloge
+    return AnimValeur(parent, debut, fin, duree_ms(duree), courbe, quand, fini, delai)
 
 
 # ---------------------------------------------------------------------------------------------- textes
@@ -351,9 +340,13 @@ class Fond(QWidget):
         self._souris_sortie()
 
     def _transition_en_cours(self):
-        t = getattr(getattr(self, "pile", None), "_profondeur", None)
+        pile = getattr(self, "pile", None)
+        t = getattr(pile, "_profondeur", None)
         try:
-            return t is not None and t.en_cours
+            if t is not None and t.en_cours:
+                return True
+            c = getattr(pile.currentWidget(), "calque", None) if pile is not None else None   # 1.6 : volet, défilement
+            return c is not None and c.en_cours
         except RuntimeError:
             return False
 
@@ -562,6 +555,9 @@ class Fond(QWidget):
             base = self.PERIODE_PARALLAXE_MS               # lot N : sans lueur, pas de minuteur rapide
         elif vive:
             base = self.PERIODE_VIVE_HAUTE_MS if self.devicePixelRatioF() > 1.25 else self.PERIODE_VIVE_MS
+            # 1.6 : écran rapide → lueur à la fréquence de l'écran, si son dessin prend au plus la moitié du temps
+            from .anim import Horloge
+            base = min(base, max(Horloge.PERIODE_MS, math.ceil(2 * self._cout_lueur)))
         else:
             base = self.PERIODE_LENTE_MS
         return min(self.PERIODE_MAX_MS, base * self._facteur)
@@ -1354,7 +1350,7 @@ class Verre(QFrame):
     def hideEvent(self, e):
         from .anim import Horloge
         Horloge.get().desabonner(self._suivre_curseur)
-        if self._survol or self._ri.valeur:
+        if getattr(self, "_survol", 0.0) or getattr(self, "_ri", None) is not None and self._ri.valeur:   # objet en cours de destruction
             stopper(self._anim)
             self._survol = 0.0
             self._ri.poser(0.0)
@@ -2109,7 +2105,7 @@ class BoutonRond(QAbstractButton):
         rond = QPainterPath()
         rond.addEllipse(c, rr, rr)
         self._ondes.dessiner(p, rond, t["bleu"], .35)
-        coul = melange(t["discret"], t["texte"], self._survol)
+        coul = QColor("#ffffff") if self.isChecked() else melange(t["discret"], t["texte"], self._survol)
         icones.dessiner(p, self.icone, QRectF(c.x() - 9, c.y() - 9, 18, 18), coul)
         p.end()
 
@@ -2181,27 +2177,18 @@ def apparaitre(widgets, delai=0, pas=55, duree=650):
     from .anim import duree_ms
     delai = duree_ms(delai) if delai else 0
     pas = duree_ms(pas) if pas else 0
-    duree = duree_ms(duree)
     for i, w in enumerate(widgets):
         eff = QGraphicsOpacityEffect(w)
         eff.setOpacity(0.0)
         w.setGraphicsEffect(eff)
-        a = QPropertyAnimation(eff, b"opacity", w)
-        a.setStartValue(0.0)
-        a.setEndValue(1.0)
-        a.setDuration(duree)
-        a.setEasingCurve(DOUX)
-        seq = QSequentialAnimationGroup(w)
-        seq.addPause(delai + i * pas)
-        seq.addAnimation(a)
 
-        def fin(w=w):
-            try:
+        def poser(v, eff=eff):
+            eff.setOpacity(float(v))
+
+        def fin(w=w, eff=eff):
+            if w.graphicsEffect() is eff:
                 w.setGraphicsEffect(None)
-            except RuntimeError:
-                pass
-        seq.finished.connect(fin)
-        seq.start(QSequentialAnimationGroup.DeletionPolicy.DeleteWhenStopped)
+        anim_valeur(w, 0.0, 1.0, duree, DOUX, poser, fin, delai + i * pas)
 
 
 # ---------------------------------------------------------------------------------------------- textes longs

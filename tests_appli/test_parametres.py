@@ -166,8 +166,8 @@ def test_page_parametres_sections_et_cases(fen):
     assert f.titre.text() == "Paramètres"
     from app.widgets import QLabel
     textes = " | ".join(l.text() for l in pg.findChildren(QLabel))
-    for section in ("GÉNÉRAL · DÉMARRAGE", "ALERTES", "APPARENCE & THÈME", "MISE À JOUR", "FONCTIONS EN OPTION",
-                    "ADMIN · SÉCURITÉ", "À PROPOS"):
+    for section in ("Général", "Alertes", "Apparence & thème", "Mise à jour", "Fonctions en option",
+                    "Admin · sécurité", "À propos"):
         assert section in textes, section
     for cle in ("resume_matin", "raccourci", "compact"):
         assert not pg.lignes[cle].bascule.isChecked(), cle

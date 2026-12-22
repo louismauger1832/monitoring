@@ -99,7 +99,7 @@ class CarteVitesse(Verre):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(6)
         tete = QHBoxLayout()
-        tete.addWidget(etiquette("Test de vitesse · ce PC → serveur"))
+        tete.addWidget(texte("De ce PC jusqu'au serveur", 13, role="discret"))
         tete.addStretch(1)
         self.bouton = Bouton("Lancer le test", "principal", "eclair", petit=True)
         self.bouton.clicked.connect(self.lancer)
@@ -122,6 +122,8 @@ class CarteVitesse(Verre):
         v.addWidget(self.etat)
         self._fin.connect(self._afficher)
         self.historique = lire_historique(self.chemin)
+        from .depliant import rendre_repliable
+        rendre_repliable(self, "Test de vitesse", "eclair")
         self._montrer(self.historique[-1] if self.historique else None)
 
     def lancer(self):
@@ -162,6 +164,7 @@ class CarteVitesse(Verre):
     def _montrer(self, r):
         self.mini.set(self.historique)
         if r is None:
+            self.volet.entete.set_resume("pas encore de test  ·  à lancer ici", None, "— Mbit/s")
             self.c_ping.set("—", "pas encore de test")
             self.c_debit.set("—", "")
             self.etat.setText("Mesure le temps de réponse du relais et le débit par Tailscale depuis ce PC.")
@@ -172,6 +175,8 @@ class CarteVitesse(Verre):
                         f"min {F.nombre(p.get('min'), 0)} · max {F.nombre(p.get('max'), 0)} ms",
                         None if moy is None or moy < 150 else ("attention" if moy < 500 else "panne"))
         d = r.get("debit_mbit_s")
+        self.volet.entete.set_resume(f"réponse {F.nombre(moy, 0)} ms" if moy is not None else "réponse —", None,
+                                     f"{F.nombre(d, 1)} Mbit/s" if d is not None else "—")
         self.c_debit.set(f"{F.nombre(d, 1)} Mbit/s" if d is not None else "—",
                          f"{F.taille((r.get('ko') or 0) * 1024)} en {F.nombre(r.get('duree_s'), 2)} s")
         self.etat.setText(f"Dernier test : {F.date_courte(r.get('heure'))} · {len(self.historique)} test"

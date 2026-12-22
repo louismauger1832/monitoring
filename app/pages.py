@@ -7,12 +7,13 @@ Les durées (« actif depuis… ») sont comptées par rapport à l'heure du ser
 """
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QFont, QPainter
-from PySide6.QtWidgets import QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QFrame
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QFrame
 
 from . import formats as F
 from . import icones, theme
 from .client import SERVICES_RELANCER, etat_pastille, etat_service, etat_site, sens_permis_service
-from .widgets import (Barre, Bouton, BoutonRond, Flot, GrilleSouple, Jauge, LabelElide, Orbe, Pastille, Puce, Verre, alpha,
+from .depliant import CalquePage, Mosaique, PanneauPlat, TuileVolet, Volet, rendre_repliable
+from .widgets import (Barre, Bouton, Flot, GrilleSouple, Jauge, LabelElide, Orbe, Pastille, Puce, Verre, alpha,
                       apparaitre, definir_role, definir_ton, etiquette, melange, texte)
 
 B = QFont.Weight.Bold
@@ -167,6 +168,21 @@ class Page(QScrollArea):
         self.etat = None
         self.hors_ligne = False      # relais injoignable : pastilles des sites en icône Tailscale
         self.gestion = None          # GestionActions (posée par la fenêtre)
+        self.calque = CalquePage(self)       # 1.6 : volets et défilement à la fréquence de l'écran
+
+    def par_defaut(self):
+        """1.6 : arrivée sur la page : tout est replié, sauf les tuiles qui ont un problème."""
+        self.calque.terminer()
+        for v in self.findChildren(Volet):
+            v.par_defaut()
+        self.verticalScrollBar().setValue(0)
+
+    def wheelEvent(self, e):
+        dy = e.pixelDelta().y() or e.angleDelta().y() * QApplication.wheelScrollLines() * 20 / 120
+        if dy and not e.modifiers() and self.calque.defiler(-dy):
+            e.accept()
+            return
+        super().wheelEvent(e)
 
     def _aller_depuis(self, widget, cible):
         """J4 : la carte cliquée sert d'élément partagé pour la transition (elle s'agrandit en page)."""
@@ -351,6 +367,16 @@ class PageEnsemble(Page):
         v.addWidget(self.resume)
         v.addWidget(self.detail)
         h.addLayout(v, 1)
+        self.w_puces = QWidget()               # température, consommation, batterie : au milieu du bandeau
+        self.puces = QHBoxLayout(self.w_puces)
+        self.puces.setContentsMargins(0, 0, 18, 0)
+        self.puces.setSpacing(8)
+        self.p_temp = Puce("—")
+        self.p_conso = Puce("—")
+        self.p_bat = Puce("—")
+        for pu in (self.p_temp, self.p_conso, self.p_bat):
+            self.puces.addWidget(pu)
+        h.addWidget(self.w_puces, 0, Qt.AlignmentFlag.AlignVCenter)
         droite = QVBoxLayout()
         droite.setSpacing(0)
         self.heure = texte("—", 28, B, chiffres=True)
@@ -374,7 +400,7 @@ class PageEnsemble(Page):
             self.tuiles.ajouter(t)
         self.colonne.addWidget(self.tuiles)
         # bas : sites + ressources
-        self.bas = GrilleSouple(360, ESPACE, 2)
+        self.bas = GrilleSouple(450, ESPACE, 2)       # 1.6 : noms des sites entiers, sinon une carte sous l'autre
         self.c_sites = CarteCliquable(padding=(22, 18, 22, 12))
         self.c_sites.clic.connect(lambda: self._aller_depuis(self.c_sites, "sites"))
         vs = QVBoxLayout(self.c_sites)
@@ -390,8 +416,7 @@ class PageEnsemble(Page):
         vs.addSpacing(4)
         self.lignes_sites = QVBoxLayout()
         self.lignes_sites.setSpacing(0)
-        vs.addLayout(self.lignes_sites)
-        vs.addStretch(1)
+        vs.addLayout(self.lignes_sites, 1)            # les lignes se partagent la hauteur : pas de vide en bas
         self._lignes = []
         self.c_res = CarteCliquable(padding=(18, 18, 18, 14))
         self.c_res.clic.connect(lambda: self._aller_depuis(self.c_res, "serveur"))
@@ -407,17 +432,6 @@ class PageEnsemble(Page):
         for j in (self.j_cpu, self.j_ram, self.j_disque):
             jauges.addWidget(j)
         vr.addLayout(jauges)
-        vr.addSpacing(4)
-        self.puces = QHBoxLayout()
-        self.puces.setSpacing(8)
-        self.p_temp = Puce("—")
-        self.p_conso = Puce("—")
-        self.p_bat = Puce("—")
-        self.puces.addStretch(1)
-        for pu in (self.p_temp, self.p_conso, self.p_bat):
-            self.puces.addWidget(pu)
-        self.puces.addStretch(1)
-        vr.addLayout(self.puces)
         # J4 : données vivantes : mini-courbes des 60 dernières mesures (5 min), qui glissent à chaque mesure
         from .anim import Courbe
         self.courbes = QHBoxLayout()
@@ -436,6 +450,22 @@ class PageEnsemble(Page):
 
     def cartes(self):
         return [self.hero, *self.tuiles.elements, *self.bas.elements]
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_puces()
+
+    def _place_puces(self):
+        """Pastilles du bandeau : toutes, sans la consommation, ou aucune, selon la place que laisse le résumé ENTIER."""
+        m, h = self.hero.layout().contentsMargins(), self.hero.contentsMargins()
+        marges = self.colonne.contentsMargins()
+        place = self.viewport().width() - marges.left() - marges.right() - m.left() - m.right() - h.left() - h.right()
+        resume = self.resume.fontMetrics().horizontalAdvance(self.resume.text()) + 12
+        droite = max(self.heure.sizeHint().width(), self.heure_sous.sizeHint().width())
+        reste = place - self.orbe.width() - max(240, resume) - droite - 3 * 18 - 18
+        l = [p.sizeHint().width() + 8 for p in (self.p_temp, self.p_bat, self.p_conso)]
+        self.p_conso.setVisible(reste >= sum(l))
+        self.w_puces.setVisible(reste >= sum(l[:2]))
 
     def maj(self, etat):
         super().maj(etat)
@@ -499,7 +529,7 @@ class PageEnsemble(Page):
             for _ in etat["sites"]:
                 l = LigneSiteMini()
                 self._lignes.append(l)
-                self.lignes_sites.addWidget(l)
+                self.lignes_sites.addWidget(l, 1)
         for l, s in zip(self._lignes, etat["sites"]):
             l.set(s, etat_du_site(s, etat, self))
         # ressources
@@ -537,6 +567,7 @@ class PageEnsemble(Page):
                            "panne" if b["niveau"] < 15 else "attention" if b["etat"] == "decharge" else "ok")
         else:
             self.p_bat.set("Batterie —")
+        self._place_puces()
 
 
 # ---------------------------------------------------------------------------------------------- sites
@@ -573,21 +604,23 @@ class CarteSite(Verre):
     action = Signal(str, str)
 
     def __init__(self, parent=None):
-        super().__init__(parent, padding=(24, 20, 24, 18))
+        super().__init__(parent)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
         self.id = None
         self.pastille = Pastille("inconnu", 12)
-        self.nom = texte("", 19, B)
+        self.nom = texte("", 16, B)
         self.puce = Puce("")
-        v.addLayout(ligne(self.pastille, self.nom, None, self.puce, espace=8))
-        v.addSpacing(2)
         self.adresse = LabelElide("")
         definir_role(self.adresse, "discret")
         self.adresse.setFont(theme.police_mono(12.5))
-        v.addLayout(ligne(30, self.adresse, espace=0))
-        v.addSpacing(16)
+        ha = QHBoxLayout()
+        ha.setSpacing(10)
+        ha.addWidget(self.adresse, 1)
+        ha.addWidget(self.puce)
+        v.addLayout(ha)
+        v.addSpacing(12)
         self.local = Mesure("Local")
         self.https = Mesure("HTTPS (Tailscale)", 2000)
         v.addLayout(ligne(self.local, self.https, espace=22))
@@ -635,6 +668,7 @@ class CarteSite(Verre):
             ha.addWidget(b_)
             b_.clicked.connect(lambda _=False, sens=sens: self.id and self.action.emit(self.id, sens))
         v.addWidget(self.bloc_actions)
+        rendre_repliable(self, self.nom, gauche=self.pastille)
 
     def maj(self, s, services, ref, e, suivi=None):
         self.id = s["id"]
@@ -700,15 +734,25 @@ class CarteSite(Verre):
             b_.setEnabled(not occupe and not getattr(self, "_hors_ligne", False))
         self.lib_pilotage.setText("accès seulement (tailscale-cloud)" if s.get("pilotage") == "acces" else "")
         self.suivi.set(suivi)
+        # 1.6 : résumé de la ligne repliée ; ouverte d'office sur un problème ou pendant un ordre
+        ms = s["https"]["ms"] if s["https"]["ms"] is not None else s["local"]["ms"]
+        n = len(s["services"])
+        etat_txt = TEXTE_ETAT_SITE.get(e, "État inconnu")
+        services = f"{n} service{'s' if n > 1 else ''}" if n else ""
+        if e == "ok" and ms is not None:
+            self.volet.entete.set_resume("  ·  ".join(x for x in (etat_txt, services) if x), None, f"{F.nombre(ms)} ms")
+        else:
+            self.volet.entete.set_resume(services, None if e == "ok" else e, etat_txt)
+        self.volet.signaler(e in ("panne", "vide", "reseau", "gardien") or suivi is not None)
 
 
 class PageSites(Page):
     titre = "Sites"
-    sous_titre = "Réponse en local et par HTTPS, pastille, services ; Allumer / Éteindre / Relancer"
+    sous_titre = "Un clic sur un site : temps de réponse, services, Allumer / Éteindre / Relancer"
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.grille = GrilleSouple(330, ESPACE, 2)
+        self.grille = Mosaique()
         self.colonne.addWidget(self.grille)
         from .actions import CarteOrdres
         self.ordres = CarteOrdres(lambda c: c in self.cartes_sites)
@@ -751,7 +795,7 @@ class PageSites(Page):
         self.suivi_latence.arreter()
 
     def cartes(self):
-        return [*self.grille.elements, self.ordres]
+        return [*self.grille.tuiles(), self.ordres]
 
     def maj(self, etat):
         super().maj(etat)
@@ -797,86 +841,45 @@ TEXTE_DEMARRAGE = {"enabled": "auto", "disabled": "manuel", "static": "statique"
                    "indirect": "indirect", "generated": "généré"}
 
 
-class LigneService(QWidget):
-    COLS = {"etat": 118, "port": 62, "memoire": 116, "demarrage": 82, "action": 34}
+class DetailService(PanneauPlat):
+    """Service : petite tuile « ● nom / actif / 5 j » ; ouverte : port, mémoire, démarrage, Relancer (1.6)."""
     action = Signal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self._survol = False
-        h = QHBoxLayout(self)
-        h.setContentsMargins(10, 9, 12, 9)
-        h.setSpacing(12)
-        self.pastille = Pastille("inconnu", 9)
-        self.nom = LabelElide("")
-        self.nom.setFont(theme.police(14, DB))
+        self.pastille = Pastille("inconnu", 11)
+        self.nom = texte("", 14, DB)
         self.cadenas = Icone("cadenas", 15, nue=True)
         self.cadenas.setToolTip("Protégé : jamais piloté depuis l'appli (terminal web, relais)")
-        self.etat = texte("", 13.5, DB)
-        self.depuis = texte("", 12.5, role="discret")
-        bloc_etat = QWidget()
-        be = QHBoxLayout(bloc_etat)
-        be.setContentsMargins(0, 0, 0, 0)
-        be.setSpacing(6)
-        be.addWidget(self.etat)
-        be.addWidget(self.depuis)
-        be.addStretch(1)
-        bloc_etat.setFixedWidth(self.COLS["etat"])
+        # « Relancer » seul (Q3) : devis-gardien, cloud-ensemble, tailscale-*
+        self.b_relancer = Bouton("Relancer", "normal", "rafraichir", petit=True)
+        self.b_relancer.setToolTip("Relancer ce service (avec confirmation)")
+        self.b_relancer.clicked.connect(lambda: self.action.emit(self.property("nom"), "relancer"))
+        self.entete = TuileVolet(self.nom, gauche=self.pastille, droite=(self.cadenas,), petite=True)
+        self.entete.titre_panneau = texte("", 14, DB)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(18, 12, 18, 12)
+        v.setSpacing(8)
+        h = QHBoxLayout()
+        h.setSpacing(10)
+        h.addWidget(self.entete.titre_panneau, 1)
+        h.addWidget(self.b_relancer)
+        v.addLayout(h)
+        h = QHBoxLayout()
+        h.setSpacing(10)
         self.port = texte("", 12.5, role="discret")
         self.port.setFont(theme.police_mono(12.5))
-        self.port.setFixedWidth(self.COLS["port"])
-        bloc_mem = QWidget()
-        bm = QHBoxLayout(bloc_mem)
-        bm.setContentsMargins(0, 0, 0, 0)
-        bm.setSpacing(8)
         self.barre_mem = Barre(5, seuils=(2, 2))
+        self.barre_mem.setFixedWidth(90)
         self.memoire = texte("", 12.5, DB, chiffres=True)
-        self.memoire.setFixedWidth(50)
-        self.memoire.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        bm.addWidget(self.barre_mem, 1)
-        bm.addWidget(self.memoire)
-        bloc_mem.setFixedWidth(self.COLS["memoire"])
         self.demarrage = Puce("")
-        h.addWidget(self.pastille)
-        h.addWidget(self.nom, 1)
-        h.addWidget(self.cadenas)
-        h.addWidget(bloc_etat)
-        h.addWidget(self.port)
-        h.addWidget(bloc_mem)
-        boite = QWidget()
-        boite.setFixedWidth(self.COLS["demarrage"])
-        bd = QHBoxLayout(boite)
-        bd.setContentsMargins(0, 0, 0, 0)
-        bd.addStretch(1)
-        bd.addWidget(self.demarrage)
-        h.addWidget(boite)
-        # « Relancer » seul (Q3) : devis-gardien, cloud-ensemble, tailscale-*
-        boite_a = QWidget()
-        boite_a.setFixedWidth(self.COLS["action"])
-        ba = QHBoxLayout(boite_a)
-        ba.setContentsMargins(0, 0, 0, 0)
-        self.b_relancer = BoutonRond("rafraichir", 30, "Relancer ce service (avec confirmation)")
-        self.b_relancer.clicked.connect(lambda: self.action.emit(self.property("nom"), "relancer"))
-        ba.addWidget(self.b_relancer)
-        h.addWidget(boite_a)
-
-    def enterEvent(self, e):
-        self._survol = True
-        self.update()
-
-    def leaveEvent(self, e):
-        self._survol = False
-        self.update()
-
-    def paintEvent(self, e):
-        if self._survol:
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(theme.courant()["survol"])
-            p.drawRoundedRect(QRectF(self.rect()), 14, 14)
-            p.end()
+        self.lib_port = texte("Port", 12.5, role="tres_discret")
+        for w in (self.lib_port, self.port, 14, texte("Mémoire", 12.5, role="tres_discret"), self.barre_mem, self.memoire,
+                  14, texte("Démarrage", 12.5, role="tres_discret"), self.demarrage):
+            h.addSpacing(w) if isinstance(w, int) else h.addWidget(w)
+        h.addStretch(1)
+        v.addLayout(h)
+        self.volet = Volet(self, self.entete, self)
 
     def set(self, s, ref, mem_max, permis=(), suivi=None, hors_ligne=False):
         e = etat_service(s)
@@ -893,15 +896,14 @@ class LigneService(QWidget):
         self.pastille.set_ton("gardien" if suivi is not None and suivi.etape == "pris" else e)
         self.nom.setText(s["nom"])
         self.cadenas.setVisible(s["nom"] in ("terminal", "relais"))
-        self.etat.setText(texte_etat)
-        definir_ton(self.etat, ton_etat)
         from .actions import texte_suivi
-        self.setToolTip(texte_suivi(suivi) if suivi else "")
+        self.entete.setToolTip(texte_suivi(suivi) if suivi else "")
         self.b_relancer.setVisible("relancer" in permis)
         self.b_relancer.setEnabled(not hors_ligne and not (suivi is not None and suivi.actif))
         sec = F.secondes_depuis(s["depuis"], ref)
-        self.depuis.setText(F.duree(sec, court=True) if sec is not None else "")
-        self.port.setText(f":{s['port']}" if s["port"] is not None else "")
+        self.entete.set_resume(texte_etat + (f"  ·  {F.duree(sec, court=True)}" if sec is not None else ""),
+                               None if ton_etat == "ok" and suivi is None else ton_etat)
+        self.port.setText(str(s["port"]) if s["port"] is not None else "aucun")
         mo = s["memoire_mo"]
         self.memoire.setText(f"{F.nombre(mo)} Mo" if mo is not None else "—")
         self.barre_mem.set(mo / mem_max if mo is not None and mem_max else None)
@@ -911,53 +913,27 @@ class LigneService(QWidget):
 
 
 class SectionServices(Verre):
-    def __init__(self, titre, parent=None):
-        super().__init__(parent, padding=(14, 18, 14, 14), survol=False)
+    def __init__(self, titre, icone="services", parent=None):
+        super().__init__(parent, survol=False)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
-        self.compte = texte("", 13, role="discret")
-        self.titre = texte(titre, 17, B)
-        v.addLayout(ligne(10, self.titre, self.compte, None, espace=12, marges=(0, 0, 0, 0)))
-        v.addSpacing(10)
-        entete = QHBoxLayout()
-        entete.setContentsMargins(10, 0, 12, 4)
-        entete.setSpacing(12)
-        entete.addSpacing(23)
-        for t_, w in (("Service", None), ("État", LigneService.COLS["etat"]), ("Port", LigneService.COLS["port"]),
-                      ("Mémoire", LigneService.COLS["memoire"]), ("Démarrage", LigneService.COLS["demarrage"]),
-                      ("", LigneService.COLS["action"])):
-            lab = texte(t_.upper(), 10.5, B, role="tres_discret", espacement=1.1)
-            if w is None:
-                entete.addWidget(lab)
-                entete.addStretch(1)
-            else:
-                lab.setFixedWidth(w)
-                if t_ == "Démarrage":
-                    lab.setAlignment(Qt.AlignmentFlag.AlignRight)
-                entete.addWidget(lab)
-        v.addLayout(entete)
-        v.addWidget(Separateur())
-        v.addSpacing(4)
-        self.lignes = QVBoxLayout()
-        self.lignes.setSpacing(0)
-        v.addLayout(self.lignes)
+        self.lignes = Mosaique(petite=True)
+        v.addWidget(self.lignes)
         self._l = []
+        rendre_repliable(self, titre, icone).serre = True
 
     action = Signal(str, str)
 
     def maj(self, services, ref, mem_max, etat=None, gestion=None, hors_ligne=False):
         if [l.property("nom") for l in self._l] != [s["nom"] for s in services]:
-            for l in self._l:
-                l.setParent(None)
-                l.deleteLater()
+            self.lignes.vider()
             self._l = []
             for s in services:
-                l = LigneService()
+                l = DetailService()
                 l.setProperty("nom", s["nom"])
                 l.action.connect(self.action.emit)
-                self.lignes.addWidget(l)
                 self._l.append(l)
+            self.lignes.ajouter(*self._l)
         for l, s in zip(self._l, services):
             l.set(s, ref, mem_max, sens_permis_service(s["nom"], etat) if etat else (),
                   # suivi d'un ordre seulement pour les services « Relancer seul » : « orbit » ou « devis » sont
@@ -965,29 +941,34 @@ class SectionServices(Verre):
                   gestion.suivi(s["nom"]) if gestion and s["nom"] in SERVICES_RELANCER else None, hors_ligne)
         ok = sum(1 for s in services if etat_service(s) == "ok")
         autres = len(services) - ok
-        self.compte.setText(f"{ok} actif" + ("s" if ok > 1 else "") + (f" · {autres} à voir" if autres else ""))
-        self.setVisible(bool(services))
+        self.volet.entete.set_resume(f"{autres} à voir" if autres else "tous actifs", "attention" if autres else None,
+                                     f"{ok}/{len(services)}")
+        self.volet.entete.points.set([etat_service(s) for s in services])
+        ordre = gestion is not None and any(s["nom"] in SERVICES_RELANCER and gestion.suivi(s["nom"]) for s in services)
+        self.volet.montrer(services)
+        self.volet.signaler(autres > 0 or ordre)
 
 
 class PageServices(Page):
     titre = "Services"
-    sous_titre = "systemd : services de Louis et services système ; Relancer seul sur les gardiens et Tailscale"
+    sous_titre = "Services de Louis et services système ; un clic sur une tuile pour le détail"
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.utilisateur = SectionServices("Services de Louis")
-        self.systeme = SectionServices("Services système")
+        self.systeme = SectionServices("Services système", "linux")
         self.utilisateur.action.connect(self.action.emit)
-        self.colonne.addWidget(self.utilisateur)
+        self.grille = Mosaique()
+        self.grille.ajouter(self.utilisateur, self.systeme)
+        self.colonne.addWidget(self.grille)
         from .actions import CarteOrdres
         from .client import SERVICES_RELANCER
         self.ordres = CarteOrdres(lambda c: c in SERVICES_RELANCER)
         self.colonne.addWidget(self.ordres)
-        self.colonne.addWidget(self.systeme)
         self.colonne.addStretch(1)
 
     def cartes(self):
-        return [self.utilisateur, self.ordres, self.systeme]
+        return [*self.grille.tuiles(), self.ordres]
 
     def maj(self, etat):
         super().maj(etat)
@@ -1037,48 +1018,33 @@ class RoutePubliee(QWidget):
             h.addWidget(self.port)
 
 
-class CarteAppareil(Verre):
+class CarteAppareil(PanneauPlat):
+    """Appareil Tailscale : petite tuile « ● nom / En ligne depuis 7 j » ; ouverte : adresse, présence, publié (1.6)."""
+
     def __init__(self, parent=None):
-        super().__init__(parent, padding=(20, 18, 20, 16))
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
-        self.ic = Icone("linux", 42)
-        self.nom = LabelElide("")
-        self.nom.setFont(theme.police(17, B))
+        super().__init__(parent)
+        self.pastille = Pastille("inconnu", 11)
+        self.nom = texte("", 14, DB)
+        self.ic = Icone("linux", 16, nue=True)
+        self.entete = TuileVolet(self.nom, gauche=self.pastille, droite=(self.ic,), petite=True)
+        self.entete.titre_panneau = texte("", 14, DB)
+        self.etat = self.entete.resume
+        vc = QVBoxLayout(self)
+        vc.setContentsMargins(18, 12, 18, 12)
+        vc.setSpacing(4)
+        vc.addWidget(self.entete.titre_panneau)
         self.ip = LabelElide("")
         definir_role(self.ip, "discret")
         self.ip.setFont(theme.police_mono(12.5))
-        bloc = QVBoxLayout()
-        bloc.setSpacing(1)
-        bloc.addWidget(self.nom)
-        bloc.addWidget(self.ip)
-        self.role = Puce("")
-        h = QHBoxLayout()
-        h.setSpacing(12)
-        h.addWidget(self.ic)
-        h.addLayout(bloc, 1)
-        h.addWidget(self.role, 0, Qt.AlignmentFlag.AlignTop)
-        v.addLayout(h)
-        v.addSpacing(14)
-        self.pastille = Pastille("inconnu", 9)
-        self.etat = texte("", 13.5, DB)
-        v.addLayout(ligne(self.pastille, self.etat, None, espace=4))
-        self.presence = texte("", 12, role="discret", retour=True)       # v0.8 (J9 lot C) : présence
-        self.presence.setContentsMargins(13, 2, 0, 0)
-        v.addWidget(self.presence)
-        self.publie = QVBoxLayout()
-        self.publie.setSpacing(3)
+        self.presence = texte("", 12.5, role="discret", retour=True)     # v0.8 (J9 lot C) : présence
+        vc.addWidget(self.ip)
+        vc.addWidget(self.presence)
         self.bloc_publie = QWidget()
-        bp = QVBoxLayout(self.bloc_publie)
-        bp.setContentsMargins(0, 10, 0, 0)
-        bp.setSpacing(6)
-        bp.addWidget(Separateur())
-        bp.addSpacing(4)
-        bp.addWidget(texte("Publié", 12, DB, role="discret"))
-        bp.addLayout(self.publie)
-        v.addWidget(self.bloc_publie)
-        v.addStretch(1)
+        self.publie = QVBoxLayout(self.bloc_publie)
+        self.publie.setContentsMargins(0, 4, 0, 0)
+        self.publie.setSpacing(3)
+        vc.addWidget(self.bloc_publie)
+        self.volet = Volet(self, self.entete, self)
         self._pub = []
 
     def maj(self, a, ref):
@@ -1090,19 +1056,14 @@ class CarteAppareil(Verre):
         self.nom.setText(a["nom"])
         self.ip.setText(a["ip"] or "IP inconnue")
         self.ic.setToolTip(a["os"] or "système inconnu")
-        self.role.set(ROLES.get(a["role"], a["role"] or "appareil"))
         self.pastille.set_ton(ton)
         from .presence import textes as textes_presence          # v0.8 (J9 lot C) : en ligne depuis / vu il y a
         t_etat, t_detail, t_aide = textes_presence(a, ref)
-        self.etat.setText(t_etat)
+        # hors ligne : gris pour un PC ou un téléphone (normal), rouge pour un appareil du serveur
+        self.entete.set_resume(t_etat, "panne" if a["role"] == "serveur" and en is False else None)
         self.etat.setToolTip(t_aide)
         self.presence.setText(t_detail)
         self.presence.setVisible(bool(t_detail))
-        definir_ton(self.etat, ton)
-        if a["role"] == "serveur" and en is False:
-            self.definir_teinte(theme.ton("panne"))
-        else:
-            self.definir_teinte(None)
         if [l.property("brut") for l in self._pub] != a["publie"]:
             for l in self._pub:
                 l.setParent(None)
@@ -1115,12 +1076,42 @@ class CarteAppareil(Verre):
         self.bloc_publie.setVisible(bool(a["publie"]))
 
 
+class GroupeAppareils(Verre):
+    def __init__(self, titre, icone, parent=None):
+        super().__init__(parent, survol=False)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        self.grille = Mosaique(petite=True)
+        v.addWidget(self.grille)
+        rendre_repliable(self, titre, icone).serre = True
+
+    @property
+    def elements(self):
+        return self.grille.elements
+
+    def ajouter(self, w):
+        self.grille.ajouter(w)
+
+    def vider(self):
+        self.grille.vider()
+
+    def resumer(self, liste):
+        ok = sum(1 for a in liste if a["en_ligne"])
+        souci = any(a["role"] == "serveur" and a["en_ligne"] is False for a in liste)
+        self.volet.entete.set_resume("en ligne", "attention" if souci else None, f"{ok}/{len(liste)}")
+        self.volet.entete.points.set(["ok" if a["en_ligne"] else "panne" if a["role"] == "serveur" else "arret"
+                                      for a in liste])
+        self.volet.montrer(liste)
+        self.volet.signaler(souci)
+
+
 class PageTailscale(Page):
     titre = "Tailscale"
     sous_titre = "Réseau privé : appareils, adresses publiées, DNS du serveur"
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # 1.6 : plus de bandeau, une tuile « Réseau » (appareils, adresses publiées et DNS dans son panneau)
         self.tete = Verre(padding=(26, 20, 26, 20), survol=False)
         h = QHBoxLayout(self.tete)
         h.setContentsMargins(0, 0, 0, 0)
@@ -1131,18 +1122,20 @@ class PageTailscale(Page):
         h.addWidget(self.c_ligne)
         h.addWidget(self.c_publie)
         h.addWidget(self.c_dns)
-        h.addStretch(1)
-        self.colonne.addWidget(self.tete)
-        self.grille = GrilleSouple(270, ESPACE, 3)
-        self.colonne.addWidget(self.grille)
+        rendre_repliable(self.tete, "Réseau privé", "tailscale").serre = True
+        self.serveurs = GroupeAppareils("Appareils serveur", "serveur")
+        self.appareils = GroupeAppareils("Autres appareils", "telephone")
         from .vitesse import CarteVitesse             # v0.7 lot 1 : test de vitesse PC -> serveur
         self.vitesse = CarteVitesse(lambda: getattr(self.gestion, "cnx", None))
-        self.colonne.addWidget(self.vitesse)
+        self.grille = Mosaique()
+        self.grille.ajouter(self.tete, self.serveurs, self.appareils, self.vitesse)
+        self.colonne.addWidget(self.grille)
         self.colonne.addStretch(1)
         self.cartes_app = {}
+        self._noms = None
 
     def cartes(self):
-        return [self.tete, *self.grille.elements, self.vitesse]
+        return self.grille.tuiles()
 
     def maj(self, etat):
         super().maj(etat)
@@ -1164,41 +1157,44 @@ class PageTailscale(Page):
             self.c_dns.set("À revoir", (ts["dns"] or "") + " (réécrit par la box ?)", "attention")
         else:
             self.c_dns.set("—", ts["dns"] or "mesure impossible", None)
-        noms = [a["nom"] for a in ts["appareils"]]
-        if list(self.cartes_app) != noms:
-            self.grille.vider()
+        dns = {True: "DNS OK", False: "DNS à revoir"}.get(ts["dns_ok"], "DNS non mesuré")
+        self.tete.volet.entete.set_resume(f"appareils en ligne  ·  {dns}", "attention" if ts["dns_ok"] is False else None,
+                                          f"{ok}/{n}")
+        self.tete.volet.signaler(ts["dns_ok"] is False)
+        noms = [(a["nom"], a["role"] == "serveur") for a in ts["appareils"]]
+        if self._noms != noms:
+            self._noms = noms
+            self.serveurs.vider()
+            self.appareils.vider()
             self.cartes_app = {}
-            for nm in noms:
+            for a in ts["appareils"]:
                 c = CarteAppareil()
-                self.cartes_app[nm] = c
-                self.grille.ajouter(c)
+                self.cartes_app[a["nom"]] = c
+                (self.serveurs if a["role"] == "serveur" else self.appareils).ajouter(c)
         ref = reference(etat)
         for a in ts["appareils"]:
             self.cartes_app[a["nom"]].maj(a, ref)
+        for groupe, liste in ((self.serveurs, [a for a in ts["appareils"] if a["role"] == "serveur"]),
+                              (self.appareils, [a for a in ts["appareils"] if a["role"] != "serveur"])):
+            groupe.resumer(liste)
 
 
 # ---------------------------------------------------------------------------------------------- serveur / ssh
 class PageServeur(Page):
-    titre = "Serveur et ssh"
-    sous_titre = "Accès ssh, machine, ressources et sauvegardes"
+    titre = "Machine"
+    sous_titre = "Ressources, réseau, contrôles, sauvegardes et serveur ssh ; un clic ouvre le détail"
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.haut = GrilleSouple(330, ESPACE, 2)
         # ssh
         self.c_ssh = Verre(padding=(24, 20, 24, 20))
         v = QVBoxLayout(self.c_ssh)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        self.ssh_ic = Icone("terminal", 44)
-        self.ssh_etat = texte("—", 24, B)
+        self.ssh_etat = texte("—", 20, B)
         self.ssh_pastille = Pastille("inconnu", 11, vivant=True)
-        bloc = QVBoxLayout()
-        bloc.setSpacing(0)
-        bloc.addWidget(etiquette("Serveur ssh"))
-        bloc.addLayout(ligne(self.ssh_etat, self.ssh_pastille, None, espace=4))
-        v.addLayout(ligne(self.ssh_ic, bloc_widget(bloc), None, espace=14))
-        v.addSpacing(18)
+        v.addLayout(ligne(self.ssh_etat, self.ssh_pastille, None, espace=4))
+        v.addSpacing(12)
         self.ssh_port = Chiffre("Port", 26)
         self.ssh_ecoute = Chiffre("Écoute", 26)
         self.ssh_sessions = Chiffre("Sessions", 26)
@@ -1217,7 +1213,6 @@ class PageServeur(Page):
         vm.setContentsMargins(0, 0, 0, 0)
         vm.setSpacing(0)
         self.m_nom = texte("—", 20, B)
-        vm.addWidget(etiquette("Machine"))
         vm.addWidget(self.m_nom)
         vm.addSpacing(8)
         self.k_allume = Cle("horloge", "Allumé depuis")
@@ -1232,15 +1227,12 @@ class PageServeur(Page):
             if i:
                 vm.addWidget(Separateur())
             vm.addWidget(k)
-        self.haut.ajouter(self.c_ssh)
-        self.haut.ajouter(self.c_machine)
-        self.colonne.addWidget(self.haut)
+        rendre_repliable(self.c_ssh, "Serveur ssh", "terminal")
+        rendre_repliable(self.c_machine, "Machine", "linux")
         # ressources
         self.c_res = Verre(padding=(20, 18, 20, 12), survol=False)
         vr = QVBoxLayout(self.c_res)
         vr.setContentsMargins(0, 0, 0, 0)
-        vr.addWidget(etiquette("Ressources"))
-        vr.addSpacing(6)
         self.g_res = GrilleSouple(128, 0, 4)
         self.j_cpu = Jauge("Processeur", 100)
         self.j_ram = Jauge("Mémoire", 100)
@@ -1249,13 +1241,11 @@ class PageServeur(Page):
         for j in (self.j_cpu, self.j_ram, self.j_swap, self.j_disque):
             self.g_res.ajouter(j)
         vr.addWidget(self.g_res)
-        self.colonne.addWidget(self.c_res)
+        rendre_repliable(self.c_res, "Ressources", "ensemble")
         # v0.8 (J9 lot B) : gourmands du moment + réseau (GET /v2/processus, /v2/reseau), lus seulement page affichée
         from .ressources import CarteGourmands, CarteReseau, SuiviRessources
         self.c_gourmands = CarteGourmands()
         self.c_reseau = CarteReseau()
-        self.colonne.addWidget(self.c_gourmands)
-        self.colonne.addWidget(self.c_reseau)
         self.suivi_ressources = SuiviRessources(lambda: getattr(self.window(), "cnx", None), self)
         self.suivi_ressources.processus_recu.connect(self.c_gourmands.set)
         self.suivi_ressources.reseau_recu.connect(self.c_reseau.set)
@@ -1266,35 +1256,32 @@ class PageServeur(Page):
         vc = QVBoxLayout(self.c_ctrl)
         vc.setContentsMargins(0, 0, 0, 0)
         vc.setSpacing(4)
-        self.ctrl_compte = texte("", 12.5, role="discret")
-        vc.addLayout(ligne(etiquette("Contrôles"), None, self.ctrl_compte, espace=0))
-        vc.addSpacing(4)
         self.g_ctrl = GrilleSouple(300, 0, 2)
         vc.addWidget(self.g_ctrl)
         self._ctrl = {}
-        self.colonne.addWidget(self.c_ctrl)
+        rendre_repliable(self.c_ctrl, "Contrôles", "dns")
         # sauvegardes
         self.c_sauv = Verre(padding=(24, 18, 24, 14), survol=False)
         vs = QVBoxLayout(self.c_sauv)
         vs.setContentsMargins(0, 0, 0, 0)
         vs.setSpacing(0)
-        vs.addWidget(etiquette("Sauvegardes des sites"))
-        vs.addSpacing(6)
         self.l_sauv = QVBoxLayout()
         self.l_sauv.setSpacing(0)
         vs.addLayout(self.l_sauv)
         self._sauv = []
-        self.colonne.addWidget(self.c_sauv)
+        rendre_repliable(self.c_sauv, "Sauvegardes", "sauvegarde")
         # v0.7 lot 1 : carte détaillée (GET /v2/sauvegardes) ; remplace la carte ci-dessus dès que la route répond
         from .sauvegardes import CarteSauvegardes
         self.c_sauv2 = CarteSauvegardes()
-        self.c_sauv2.hide()
-        self.colonne.addWidget(self.c_sauv2)
+        self.c_sauv2.volet.montrer(False)
+        self.grille = Mosaique()
+        self.grille.ajouter(self.c_machine, self.c_res, self.c_gourmands, self.c_reseau, self.c_ctrl, self.c_sauv,
+                            self.c_sauv2, self.c_ssh)
+        self.colonne.addWidget(self.grille)
         self.colonne.addStretch(1)
 
     def cartes(self):
-        return [*self.haut.elements, self.c_res, self.c_gourmands, self.c_reseau, self.c_ctrl,
-                self.c_sauv2 if self.c_sauv2.donnees else self.c_sauv]
+        return self.grille.tuiles()
 
     def showEvent(self, e):          # v0.8 (J9 lot B) : relais interrogé seulement quand la page est affichée
         super().showEvent(e)
@@ -1307,8 +1294,8 @@ class PageServeur(Page):
     def poser_sauvegardes(self, d):
         """v0.7 lot 1 : résultat de GET /v2/sauvegardes (SuiviSauvegardes de la fenêtre)."""
         self.c_sauv2.set(d)
-        self.c_sauv2.show()
-        self.c_sauv.hide()
+        self.c_sauv2.volet.montrer(True)
+        self.c_sauv.volet.montrer(False)
 
     def maj(self, etat):
         super().maj(etat)
@@ -1318,7 +1305,6 @@ class PageServeur(Page):
         self.ssh_etat.setText({"active": "Actif", "failed": "En échec", "inactive": "Arrêté"}.get(a, a or "Inconnu"))
         definir_ton(self.ssh_etat, ton)
         self.ssh_pastille.set_ton(ton)
-        self.ssh_ic.set("terminal", ton if ton != "ok" else None)
         self.c_ssh.definir_teinte(theme.ton(ton) if ton == "panne" else None)
         self.ssh_port.set(str(ssh["port"]) if ssh["port"] is not None else "—", "TCP")
         e = ssh["ecoute"]
@@ -1326,6 +1312,11 @@ class PageServeur(Page):
                             "ok" if e else ("panne" if e is False else None))
         s = ssh["sessions"]
         self.ssh_sessions.set(str(s) if s is not None else "—", "ouvertes" if s is not None else "")
+        self.c_ssh.volet.entete.set_resume("  ·  ".join(x for x in (
+            f"port {ssh['port']}" if ssh["port"] is not None else "",
+            f"{s} session{'s' if s > 1 else ''}" if s is not None else "") if x),
+            None if ton == "ok" else ton, self.ssh_etat.text())
+        self.c_ssh.volet.signaler(ton == "panne" or e is False)
         serveur = serveur_principal(etat)
         self.k_ssh_ip.set((serveur["ip"] or "—") if serveur else "—")
         svc = next((x for x in etat["services"] if x["nom"] in ("ssh", "sshd")), None)
@@ -1365,6 +1356,15 @@ class PageServeur(Page):
         cap = sy["capot"]
         self.k_capot.set({"ignore": "Ignoré (reste allumé)"}.get(cap, cap or "—"),
                          "ok" if cap == "ignore" else ("attention" if cap else None))
+        # 1.6 : résumé et ouverture d'office (batterie faible, chaleur, linger ou capot mal réglés)
+        chaud = tc is not None and tc >= 70
+        vide = bool(b and b["niveau"] is not None and b["niveau"] < 15 and b["etat"] != "charge")
+        souci = chaud or vide or lg is False or bool(cap and cap != "ignore")
+        self.c_machine.volet.entete.set_resume("  ·  ".join(x for x in (
+            f"allumé depuis {F.duree(sy['demarre_depuis_s'], court=True)}" if sy["demarre_depuis_s"] is not None else "",
+            f"batterie {b['niveau']} %" if b and b["niveau"] is not None else "") if x),
+            "attention" if souci else None, f"{F.nombre(tc, 0)} °C" if tc is not None else "—")
+        self.c_machine.volet.signaler(souci)
         # ressources
         charge, coeurs = ch[0], coeurs_de(sy)
         if charge is not None:
@@ -1381,6 +1381,13 @@ class PageServeur(Page):
                 j.set(fr, f"{round(fr * 100)} %", f"{F.nombre(d['utilise'] / 1024, 1)} / {F.nombre(d['total'] / 1024, 1)} Go")
             else:
                 j.set(fr, f"{round(fr * 100)} %", f"{d['utilise']} / {d['total']} Go")
+        fr_ram, fr_disque = (F.pourcent(sy[k]["utilise"], sy[k]["total"]) for k in ("ram_mo", "disque_go"))
+        plein = any(x is not None and x >= .9 for x in (fr_ram, fr_disque))
+        self.c_res.volet.entete.set_resume("  ·  ".join(x for x in (
+            f"mémoire {round(fr_ram * 100)} %" if fr_ram is not None else "",
+            f"disque {round(fr_disque * 100)} %" if fr_disque is not None else "") if x),
+            "attention" if plein else None, f"{round(charge / coeurs * 100)} %" if charge is not None else "—")
+        self.c_res.volet.signaler(plein)
         # contrôles
         ctrl = etat.get("controles") or []
         if list(self._ctrl) != [c["id"] for c in ctrl]:
@@ -1394,10 +1401,11 @@ class PageServeur(Page):
             self._ctrl[c["id"]].set(c)
         bons = sum(1 for c in ctrl if c["ok"] is True)
         mauvais = sum(1 for c in ctrl if c["ok"] is False)
-        self.ctrl_compte.setText(f"{bons}/{len(ctrl)} conformes" + (f" · {mauvais} à voir" if mauvais else ""))
-        definir_ton(self.ctrl_compte, "attention" if mauvais else None)
+        self.c_ctrl.volet.entete.set_resume(f"conformes  ·  {mauvais} à voir" if mauvais else "conformes  ·  tout va bien",
+                                            "attention" if mauvais else None, f"{bons}/{len(ctrl)}")
+        self.c_ctrl.volet.signaler(mauvais > 0)
         self.c_ctrl.definir_teinte(theme.ton("attention") if mauvais else None)
-        self.c_ctrl.setVisible(bool(ctrl))
+        self.c_ctrl.volet.montrer(ctrl)
         # sauvegardes
         sv = etat["sauvegardes"]
         # C7 : comparer le nombre de lignes (Cle), pas len(self._sauv) qui compte aussi les séparateurs
@@ -1422,7 +1430,11 @@ class PageServeur(Page):
             sec = F.secondes_depuis(x["derniere"], ref)
             k.set(F.date_courte(x["derniere"]) + (f"  ({F.il_y_a(x['derniere'], ref)})" if sec is not None else ""),
                   "attention" if sec is not None and sec > 3 * 86400 else None)
-        self.c_sauv.setVisible(bool(sv) and self.c_sauv2.donnees is None)
+        vieilles = sum(1 for x in sv if (F.secondes_depuis(x["derniere"], ref) or 0) > 3 * 86400)
+        self.c_sauv.volet.entete.set_resume(f"{vieilles} à regarder" if vieilles else "toutes à jour",
+                                            "attention" if vieilles else None, f"{len(sv) - vieilles}/{len(sv)}")
+        self.c_sauv.volet.signaler(vieilles > 0)
+        self.c_sauv.volet.montrer(bool(sv) and self.c_sauv2.donnees is None)
 
 
 class LigneControle(QWidget):

@@ -18,6 +18,9 @@ pendant la construction ; MiseAJour lui demande de quitter (fichier %LOCALAPPDAT
 lu toutes les 2 s → sortie propre) juste avant l'installation, puis l'arrête de force s'il le faut. Si MiseAJour se
 termine sans installer (échec de construction, fenêtre fermée), le bouton revient. Relecture : démarrage puis toutes
 les 30 min (au lieu de 6 h).
+1.6 (22/12/2026, demande de Louis) : l'appli lit AUSSI update.xml sur GitHub (maj_github.py). Version publiée au moins
+aussi récente que celle du partage → elle est préférée (déjà construite : téléchargée, vérifiée, installée par le
+MiseAJour.exe du zip). Le partage est celui du serveur réglé sur ce PC (adresses.py), plus une adresse figée.
 """
 import os
 import re
@@ -29,7 +32,7 @@ import threading
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import VERSION
+from . import VERSION, adresses, maj_github
 
 PARTAGE = r"\\100.64.0.10\Projet\monitoring\final\executable"
 FICHIER = os.path.join(PARTAGE, "Monitoring", "version.txt")
@@ -98,11 +101,19 @@ class MiseAJour(QObject):
     lance = Signal(bool)          # J10 lot I : résultat de installer_en_fond() (vrai : MiseAJour.exe lancé)
     quitter_demande = Signal()    # lot O : MiseAJour.exe demande la sortie (installation)
     termine = Signal()            # lot O : MiseAJour.exe fini sans fermer l'appli (échec, fenêtre fermée)
+    github_lu = Signal(object, str)   # 1.6 : (contenu d'update.xml ou None, message d'erreur)
+    progres = Signal(float)           # 1.6 : téléchargement depuis GitHub (0 à 1)
 
-    def __init__(self, parent=None, fichier=FICHIER, active=None, code=CODE, demande=None):
+    def __init__(self, parent=None, fichier=None, active=None, code=None, demande=None, conf=None, url_github=None):
         super().__init__(parent)
-        self.fichier = fichier
-        self.code = code
+        self.partage = os.path.join(adresses.racine_partage(conf), "final", "executable")
+        self.fichier = fichier or os.path.join(self.partage, "Monitoring", "version.txt")
+        self.code = code or os.path.join(adresses.racine_partage(conf), "working", "app", "__init__.py")
+        self.url_github = url_github or maj_github.URL_XML
+        self.github = None                              # 1.6 : update.xml lu, s'il annonce plus récent que l'appli
+        self.depuis_github = False                      # 1.6 : la version proposée vient de GitHub
+        self.occupe = False                             # 1.6 : installation lancée : la source ne change plus
+        self._fixe = bool(fichier or code)              # chemins donnés (essais) : pas recalculés
         self.demande = demande or chemin_demande()
         self.version = None
         self.a_construire = False                       # lot O : version du code pas encore construite
@@ -116,6 +127,8 @@ class MiseAJour(QObject):
         if self.active:
             QTimer.singleShot(8000, self.verifier)      # pas pendant le démarrage
             self._t.start(INTERVALLE_MS)
+            threading.Thread(target=maj_github.menage, daemon=True, name="maj-menage",      # versions déjà installées
+                             args=(dossier_github(), version_plus_recente)).start()
             self._t_demande.start(2000)
 
     def _lire(self, chemin):
@@ -138,11 +151,70 @@ class MiseAJour(QObject):
             return
 
         def lire():
-            v, construire = self.lire_etat()
-            if v and (v, construire) != (self.version, self.a_construire):
-                self.version, self.a_construire = v, construire
-                self.disponible.emit(v)
+            self._suivre_adresses()
+            if self.active:                             # essais et .pyw : jamais d'appel à GitHub tout seul
+                self.lire_github()
+            self.choisir_source()
         threading.Thread(target=lire, daemon=True).start()
+
+    def _suivre_adresses(self):
+        if not self._fixe:                              # relais réglé après le démarrage (premier lancement)
+            racine = adresses.racine_partage()
+            self.partage = os.path.join(racine, "final", "executable")
+            self.fichier = os.path.join(self.partage, "Monitoring", "version.txt")
+            self.code = os.path.join(racine, "working", "app", "__init__.py")
+
+    def verifier_github(self):
+        """Paramètres › Mise à jour › « Vérifier sur GitHub » (marche aussi si la vérification auto est décochée)."""
+        def lire():
+            self.lire_github()
+            if self.active:
+                self._suivre_adresses()
+                self.choisir_source()
+        threading.Thread(target=lire, daemon=True, name="maj-github").start()
+
+    def lire_github(self):
+        """update.xml (bloquant : appelé dans un fil) ; une panne de réseau garde ce qu'on savait."""
+        try:
+            info = maj_github.lire(self.url_github)
+        except maj_github.ErreurGithub as e:
+            self.github_lu.emit(None, str(e))
+            return
+        except Exception as e:   # noqa: BLE001        # jamais de bouton bloqué sur « Lecture de GitHub… »
+            self.github_lu.emit(None, f"Lecture de GitHub impossible ({type(e).__name__})")
+            return
+        self.github = info if version_plus_recente(info["version"]) else None
+        self.github_lu.emit(info, "")
+
+    def choisir_source(self):
+        """Partage ou GitHub : la plus récente ; à égalité GitHub (rien à construire, pas de copie lente)."""
+        v, construire = self.lire_etat()
+        g = self.github
+        depuis = bool(g) and not (v and version_plus_recente(v, g["version"]))
+        if depuis:
+            v, construire = g["version"], False
+        if v and self.processus is None and not self.occupe and (v, construire, depuis) != (self.version, self.a_construire, self.depuis_github):
+            self.version, self.a_construire, self.depuis_github = v, construire, depuis
+            self.disponible.emit(v)
+
+    def installer_github(self):
+        """Télécharge et vérifie, puis lance le MiseAJour.exe du zip sur le dossier décompressé."""
+        try:
+            base = maj_github.telecharger(self.github, dossier_github(), self._progres)
+        except maj_github.ErreurGithub as e:
+            self.raison = str(e)
+            return False
+        if lancer_maj_exe(self.version, partage_exe=os.path.join(base, "MiseAJour.exe"), garder=self._garder,
+                          source=os.path.join(base, "Monitoring")):
+            return True
+        self.raison = "MiseAJour.exe impossible à lancer (antivirus ?)"
+        return False
+
+    def _progres(self, x):
+        pas = int(x * 100)
+        if pas != getattr(self, "_pas", None):          # un signal par pour cent, pas par bloc reçu
+            self._pas = pas
+            self.progres.emit(x)
 
     def surveiller(self):
         """Lot O (toutes les 2 s) : demande de sortie de MiseAJour.exe / 2_installer.cmd ; fin de MiseAJour.exe."""
@@ -157,14 +229,27 @@ class MiseAJour(QObject):
             if code != 0 and self.a_construire:         # correction 4 : tout code ≠ 0 sans demande de sortie
                 # (MiseAJour.exe d'avant la 0.9.7 : argparse refuse --construire et sort en erreur ; ou plantage)
                 self.raison = (f"MiseAJour.exe du partage trop ancien ou en échec (code {code}) : lance une fois "
-                               "1_construire.cmd depuis \\\\100.64.0.10\\Projet\\monitoring\\final\\executable ; "
+                               f"1_construire.cmd depuis {self.partage} ; "
                                "détail dans %LOCALAPPDATA%\\Monitoring\\maj.log.")
             self.termine.emit()
 
-    def installer_en_fond(self):
-        """installer() dans un fil (copie depuis le partage = réseau) ; résultat par le signal `lance`."""
-        threading.Thread(target=lambda: self.lance.emit(bool(self.installer())), daemon=True,
-                         name="maj-lancement").start()
+    def installer_en_fond(self, github=False):
+        """installer() dans un fil (copie depuis le partage = réseau) ; résultat par le signal `lance`, toujours émis.
+        `github` : la version lue sur GitHub, même si le partage n'a pas (encore) répondu (lycée, hors Tailscale)."""
+        self.occupe = True
+        if github and self.github:
+            self.version, self.a_construire, self.depuis_github = self.github["version"], False, True
+
+        def faire():
+            ok = False
+            try:
+                ok = bool(self.installer())
+            except Exception as e:   # noqa: BLE001
+                self.raison = f"Erreur imprévue ({type(e).__name__})"
+            if not ok or self.a_construire:         # construction : le bouton peut revenir (surveiller)
+                self.occupe = False
+            self.lance.emit(ok)
+        threading.Thread(target=faire, daemon=True, name="maj-lancement").start()
 
     def _garder(self, p):
         self.processus = p
@@ -173,18 +258,26 @@ class MiseAJour(QObject):
         """Lance MiseAJour.exe (repli : 2_installer.cmd /attendre) ; vrai si lancé. Installation seule : l'appli doit
         quitter ensuite ; à construire (lot O) : l'appli reste ouverte, MiseAJour.exe la fermera."""
         self.raison = ""
-        if lancer_maj_exe(self.version, construire=self.a_construire, garder=self._garder):
+        if self.depuis_github and self.github:
+            if self.installer_github():
+                return True
+            if self.lire_etat() != (self.version, False):   # même version déjà construite sur le partage : repli
+                return False
+        if lancer_maj_exe(self.version, partage_exe=os.path.join(self.partage, "MiseAJour.exe"),
+                          construire=self.a_construire, garder=self._garder,
+                          source=os.path.join(self.partage, "Monitoring")):
             return True
         if self.a_construire:
             self.raison = ("MiseAJour.exe absent du partage ou impossible à lancer : lance 1_construire.cmd une fois "
-                           "depuis \\\\100.64.0.10\\Projet\\monitoring\\final\\executable.")
+                           f"depuis {self.partage}.")
             return False
-        if not os.path.isfile(INSTALLEUR):
+        installeur = os.path.join(self.partage, "2_installer.cmd")
+        if not os.path.isfile(installeur):
             self.raison = "Partage injoignable"
             return False
         try:
-            subprocess.Popen(["cmd", "/c", "start", "Monitoring - mise a jour", INSTALLEUR, "/attendre"],
-                             cwd=PARTAGE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            subprocess.Popen(["cmd", "/c", "start", "Monitoring - mise a jour", installeur, "/attendre"],
+                             cwd=self.partage, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                              env=env_enfant())
             return True
         except OSError:
@@ -193,6 +286,10 @@ class MiseAJour(QObject):
 
 def dossier_local():
     return os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Monitoring")
+
+
+def dossier_github():
+    return os.path.join(dossier_local(), "maj", "github")
 
 
 def env_enfant():
@@ -221,11 +318,17 @@ def commande_maj(exe, version_nouvelle=None, pid=None, source=None, construire=F
         cmd += ["--nouvelle", version_nouvelle]
     if construire:
         cmd.append("--construire")
+        if source:                          # 1.6 : partage du serveur réglé sur ce PC (…\final\executable\Monitoring)
+            import ntpath
+            chemins = ntpath if "\\" in source else os.path
+            for _ in range(3):
+                source = chemins.dirname(source)
+            cmd += ["--racine", source]
     return cmd
 
 
 def lancer_maj_exe(version_nouvelle=None, partage_exe=MAJ_EXE, local=None, popen=None, construire=False,
-                   garder=None):
+                   garder=None, source=None):
     """Copie MiseAJour.exe du partage en local puis le lance (détaché) ; vrai si lancé. Copie impossible → lancé
     depuis le partage ; exe absent du partage (0.9 sans MiseAJour.exe) → faux (repli 2_installer.cmd)."""
     if not os.path.isfile(partage_exe):
@@ -244,7 +347,7 @@ def lancer_maj_exe(version_nouvelle=None, partage_exe=MAJ_EXE, local=None, popen
         drapeaux |= getattr(subprocess, nom, 0)
     _dll_par_defaut()
     try:
-        p = (popen or subprocess.Popen)(commande_maj(exe, version_nouvelle, construire=construire),
+        p = (popen or subprocess.Popen)(commande_maj(exe, version_nouvelle, source=source, construire=construire),
                                         cwd=local or os.path.dirname(exe), env=env_enfant(), creationflags=drapeaux,
                                         close_fds=True)
         if garder is not None and p is not None:

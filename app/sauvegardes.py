@@ -127,7 +127,6 @@ class CarteSauvegardes(Verre):
         v.setSpacing(0)
         tete = QHBoxLayout()
         tete.setSpacing(8)
-        tete.addWidget(etiquette("Sauvegardes"))
         tete.addStretch(1)
         self.resume = Puce("", None)
         tete.addWidget(self.resume)
@@ -141,6 +140,8 @@ class CarteSauvegardes(Verre):
         v.addWidget(self.externe)
         self.lignes = {}
         self.donnees = None
+        from .depliant import rendre_repliable
+        rendre_repliable(self, "Sauvegardes", "sauvegarde")
 
     def set(self, d):
         self.donnees = d
@@ -160,6 +161,13 @@ class CarteSauvegardes(Verre):
         r = d["resume"]
         self.resume.set("À jour" if r["niveau"] == "ok" else "À regarder", "ok" if r["niveau"] == "ok" else "attention")
         self.resume.setToolTip(r["texte"])
+        vieux = r["niveau"] != "ok"
+        suivies = [e for e in d["elements"] if e["etat"] != "desactivee"]      # désactivée exprès : pas un oubli
+        n, bons = len(suivies), sum(1 for e in suivies if e["etat"] == "ok")
+        self.volet.entete.set_resume(f"à jour  ·  {n - bons} à regarder" if bons < n else
+                                     ("à regarder" if vieux else "toutes à jour  ·  copies des sites"), "attention" if vieux else None,
+                                     f"{bons}/{n}" if n else "—")
+        self.volet.signaler(vieux)
         self.definir_teinte(None)
         de = d["disque_externe"]
         self.externe.setText(("Disque externe : " if de["present"] else "") + (de["detail"] or ""))

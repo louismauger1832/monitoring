@@ -17,6 +17,7 @@ from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QLinearGradi
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from . import VERSION, config, icones, theme
+from .depliant import Mosaique
 from .pages import Page
 from .widgets import Bouton, GrilleSouple, Verre, alpha, etiquette, melange, texte
 
@@ -208,21 +209,16 @@ class LigneReglage(QWidget):
 
 
 class Section(Verre):
-    def __init__(self, titre, icone, intro=""):
+    def __init__(self, titre, icone, intro="", resume=""):
         super().__init__(padding=(24, 18, 24, 14), survol=False)
         self.v = QVBoxLayout(self)
         self.v.setContentsMargins(0, 0, 0, 0)
         self.v.setSpacing(2)
-        haut = QHBoxLayout()
-        haut.setSpacing(10)
-        self.icone = _PetiteIcone(icone)
-        haut.addWidget(self.icone)
-        haut.addWidget(etiquette(titre))
-        haut.addStretch(1)
-        self.v.addLayout(haut)
         if intro:
             self.v.addWidget(texte(intro, 12.5, role="discret", retour=True))
-        self.v.addSpacing(4)
+            self.v.addSpacing(4)
+        from .depliant import rendre_repliable
+        rendre_repliable(self, titre, icone).entete.set_resume(resume)       # 1.6 : self.v reste le contenu
 
     def ligne(self, titre, detail="", coche=False):
         lg = LigneReglage(titre, detail, coche)
@@ -518,10 +514,11 @@ class PageParametres(Page):
         self.conf = fenetre.conf
         self.options = Options(fenetre)
         self.lignes = {}
+        self.mosaique = Mosaique()
         windows = _windows()
 
         # 1. Général / Démarrage
-        s = Section("Général · démarrage", "power")
+        s = Section("Général", "power", resume="ouverture  ·  rapport du lundi")
         self.lignes["garder_ouvert"] = s.ligne("Rester près de l'horloge à la fermeture",
                                                "La croix range Monitoring à côté de l'horloge : le suivi et les "
                                                "alertes continuent.", self.conf.get("garder_ouvert", True))
@@ -532,11 +529,11 @@ class PageParametres(Page):
         self.lignes["rapport_semaine"] = s.ligne(                      # v0.8 (J9 lot C) : coché par défaut
             "Rapport de la semaine", "Chaque lundi : synthèse des 7 jours en PDF dans Documents\\Monitoring et une "
             "bulle. Aussi à la demande (page Incidents).", self.conf.get("rapport_semaine", True))
-        self.colonne.addWidget(s)
+        self.mosaique.ajouter(s)
 
         # 2. Alertes
         s = Section("Alertes", "alerte", "Bulles Windows quand quelque chose change sur le serveur (une seule fois "
-                                         "par changement).")
+                                         "par changement).", "bulles Windows  ·  panne, batterie, relais")
         self.lignes["alertes"] = s.ligne("Alertes Windows", "Site en panne ou relancé par un gardien, batterie basse, "
                                          "relais injoignable.", self.conf.get("alertes", True))
         for cle, titre, detail in (
@@ -555,12 +552,12 @@ class PageParametres(Page):
                  "lui-même (c'était justifié), ou un gardien reste en échec.")):
             self.lignes[cle] = s.ligne(titre, detail, self.conf.get(cle, True))
             self.lignes[cle].setContentsMargins(22, 0, 0, 0)
-        self.colonne.addWidget(s)
+        self.mosaique.ajouter(s)
 
         # 3. Apparence & thème
         s = Section("Apparence & thème", "soleil", "Même verre, mêmes animations : seules les couleurs changent. "
                                                    "Les couleurs d'état gardent leur sens partout (vert ok, orange "
-                                                   "travaux, violet gardien, rouge panne, gris éteint).")
+                                                   "travaux, violet gardien, rouge panne, gris éteint).", "couleurs  ·  clair ou sombre")
         self.lignes["sombre"] = s.ligne("Thème sombre", "Comme le bouton soleil / lune en bas de la barre de gauche.",
                                         self.conf.get("theme", "sombre") == "sombre")
         s.v.addSpacing(6)
@@ -575,11 +572,12 @@ class PageParametres(Page):
             self.vignettes[cle] = vg
             self.grille.ajouter(vg)
         s.v.addWidget(self.grille)
-        self.colonne.addWidget(s)
+        self.mosaique.ajouter(s)
 
         # 3 bis. Graphismes (06/12/2026, Louis : « on met le paramètre dodécaèdre dans paramètres graphiques ») :
         # fond animé, suivi de la souris, dodécaèdre et intensité, sortis de « Apparence & thème »
-        s = Section("Graphismes", "maille", "Fond animé, lueur et dodécaèdre : à couper sur un PC lent.")
+        s = Section("Graphismes", "maille", "Fond animé, lueur et dodécaèdre : à couper sur un PC lent.",
+                    "fond et lueur  ·  fluidité")
         self.lignes["fond_anime"] = s.ligne("Fond animé", "Les taches de couleur du fond dérivent, respirent et "
                                             "changent doucement de teinte (cycles de 20 à 30 s) ; en pause quand la "
                                             "fenêtre n'est pas au premier plan.",
@@ -608,19 +606,52 @@ class PageParametres(Page):
         lg.setCursor(Qt.CursorShape.ArrowCursor)
         s.v.addWidget(lg)
         self.ligne_intensite = lg
-        self.colonne.addWidget(s)
+        # 1.6 : fluidité réelle sur CE PC (écran et dernière animation mesurée)
+        self.fluidite = texte("", 12.5, role="discret", retour=True)
+        s.v.addSpacing(6)
+        s.v.addWidget(self.fluidite)
+        self._t_fluidite = QTimer(self)
+        self._t_fluidite.timeout.connect(self._maj_fluidite)
+        self.mosaique.ajouter(s)
 
         # 4. Mise à jour
-        s = Section("Mise à jour", "rafraichir")
+        self.s_maj = s = Section("Mise à jour", "rafraichir", resume=f"version {VERSION}  ·  vérification auto")
         self.lignes["maj_auto"] = s.ligne("Vérifier automatiquement les nouvelles versions",
-                                          "Au démarrage puis toutes les 30 min, sur le partage du serveur ; un "
-                                          "bouton « Mettre à jour » apparaît en haut, même si la nouvelle version "
-                                          "n'est pas encore construite (Monitoring.exe seulement).",
+                                          "Au démarrage puis toutes les 30 min, sur GitHub et sur le partage du "
+                                          "serveur ; un bouton « Mettre à jour » apparaît en haut.",
                                           self.conf.get("maj_auto", True))
-        self.colonne.addWidget(s)
+        # 1.6 (demande de Louis) : mise à jour depuis le dépôt GitHub, annoncée par update.xml
+        s.v.addSpacing(8)
+        self.maj_etat = texte(f"Version installée : {VERSION}", 14, DB, retour=True)
+        self.maj_points = texte("", 13, role="discret", retour=True)
+        self.maj_points.hide()
+        s.v.addWidget(self.maj_etat)
+        s.v.addWidget(self.maj_points)
+        s.v.addSpacing(6)
+        h = QHBoxLayout()
+        h.setSpacing(8)
+        self.b_github = Bouton("Vérifier sur GitHub", "normal", "rafraichir", petit=True)
+        self.b_github.clicked.connect(self._verifier_github)
+        self.b_installer = Bouton("Mettre à jour", "principal", petit=True)
+        self.b_installer.clicked.connect(self._installer_maj)
+        self.b_installer.hide()
+        b = Bouton("Voir les versions", "fantome", "lien", petit=True)
+        b.clicked.connect(self._voir_versions)
+        for x in (self.b_github, self.b_installer, b):
+            h.addWidget(x)
+        h.addStretch(1)
+        s.v.addLayout(h)
+        m = getattr(fenetre, "maj_auto", None)
+        if m is not None:
+            m.github_lu.connect(self._github_lu)
+            m.progres.connect(lambda x: self.maj_etat.setText(f"Téléchargement depuis GitHub : {round(100 * x)} %"))
+            m.lance.connect(self._maj_lancee)
+            m.termine.connect(lambda: self.b_installer.setEnabled(True))
+        self.mosaique.ajouter(s)
 
         # 5. Fonctions en option (décochées par défaut)
-        s = Section("Fonctions en option", "plus", "Désactivées au départ : coche celles que tu veux essayer.")
+        s = Section("Fonctions en option", "plus", "Désactivées au départ : coche celles que tu veux essayer.",
+                    "résumé du matin  ·  raccourci, compact")
         self.lignes["resume_matin"] = s.ligne("Résumé du matin", "Une bulle par jour : relances de la nuit, "
                                               "disponibilité des sites, batterie.", self.conf.get("resume_matin", False))
         self.lignes["raccourci"] = s.ligne(f"Raccourci {LIBELLE}", "Montre ou cache Monitoring depuis n'importe "
@@ -629,22 +660,25 @@ class PageParametres(Page):
         self.lignes["compact"] = s.ligne("Mode compact", "Petite fenêtre toujours au-dessus : pastilles des 4 sites, "
                                          "batterie, relais. Double-clic : fenêtre principale.",
                                          self.conf.get("compact", False))
-        self.colonne.addWidget(s)
+        self.mosaique.ajouter(s)
 
         # 6. Admin / Sécurité
         s = Section("Admin · sécurité", "bouclier", "Terminal SSH intégré et coffre des jetons : tout est dans "
-                                                    "l'onglet Admin.")
+                                                    "la page Admin.", "relais et jeton  ·  terminal, coffre")
         h = QHBoxLayout()
-        self.b_admin = Bouton("Ouvrir l'onglet Admin", "normal", "terminal", petit=True)
+        self.b_admin = Bouton("Ouvrir la page Admin", "normal", "terminal", petit=True)
         self.b_admin.clicked.connect(self.ouvrir_admin)
         h.addWidget(self.b_admin)
+        self.b_relais = Bouton("Relais et jeton", "normal", "lien", petit=True)      # 1.6 : était en bas à gauche
+        self.b_relais.clicked.connect(lambda: self.f.ouvrir_reglages(False))
+        h.addWidget(self.b_relais)
         self.info_admin = texte("", 12.5, role="discret")
         h.addWidget(self.info_admin, 1)
         s.v.addLayout(h)
-        self.colonne.addWidget(s)
+        self.mosaique.ajouter(s)
 
         # 7. À propos
-        s = Section("À propos", "horloge")
+        s = Section("À propos", "horloge", resume=f"Monitoring {VERSION}  ·  dossier des réglages")
         s.v.addWidget(texte(f"Monitoring {VERSION}", 15, B))
         s.v.addWidget(texte("Réglages enregistrés dans :", 12.5, role="discret"))
         self.dossier = texte(str(config.chemin()), 12.5, role="discret", retour=True)
@@ -655,13 +689,17 @@ class PageParametres(Page):
         b = Bouton("Ouvrir le dossier", "fantome", "dossier", petit=True)
         b.clicked.connect(self.ouvrir_dossier)
         s.v.addWidget(b, 0, Qt.AlignmentFlag.AlignLeft)
-        self.colonne.addWidget(s)
+        self.mosaique.ajouter(s)
+        self.colonne.addWidget(self.mosaique)
         self.colonne.addStretch(1)
 
         for cle, lg in self.lignes.items():
             lg.bascule_change.connect(lambda v, c=cle: self._bascule(c, v))
         bus(fenetre).change.connect(self._change)
         self._griser_alertes()
+
+    def cartes(self):
+        return self.mosaique.tuiles()
 
     # -- synchronisation ------------------------------------------------------------------------------------------
     def _bascule(self, cle, v):
@@ -697,14 +735,71 @@ class PageParametres(Page):
         for cle in SOUS_ALERTES:
             self.lignes[cle].permettre(on, "alertes Windows coupées")
 
+    def _maj_fluidite(self):
+        from .anim import Horloge
+        t = f"Écran : {Horloge.HZ:.0f} Hz"
+        m = Horloge.get().mesure
+        if m is not None:
+            t += f" · dernière animation : {m[0]:.0f} images/s, la plus lente {m[1]:.0f} ms"
+        if t != self.fluidite.text():
+            self.fluidite.setText(t)
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self._t_fluidite.stop()
+
     def showEvent(self, e):
         super().showEvent(e)
+        self._maj_fluidite()
+        self._t_fluidite.start(1000)
         if _windows():
             from .zone_notif import demarrage_actif
             self.lignes["demarrage"].bascule.poser(demarrage_actif())     # état réel du registre
         self.info_admin.setText("" if "admin" in getattr(self.f, "pages", {}) else
                                 "L'onglet Admin arrive avec cette version (lot Admin).")
         self.b_admin.setEnabled("admin" in getattr(self.f, "pages", {}))
+
+    # -- mise à jour depuis GitHub (1.6) --------------------------------------------------------------------------------
+    def _verifier_github(self):
+        self.b_github.setEnabled(False)
+        self.maj_etat.setText("Lecture de GitHub…")
+        self.f.maj_auto.verifier_github()
+
+    def _github_lu(self, info, erreur):
+        from .mise_a_jour import version_plus_recente
+        self.b_github.setEnabled(True)
+        tuile = self.s_maj.volet.entete
+        neuve = bool(info) and version_plus_recente(info["version"])
+        self.b_installer.setVisible(neuve and self.f.maj_auto.active)
+        if info is None:
+            self.maj_etat.setText(f"{erreur}. Version installée : {VERSION}")
+            return
+        if neuve:
+            self.maj_etat.setText(f"Version {info['version']} disponible sur GitHub (tu as la {VERSION})" +
+                                  ("" if self.f.maj_auto.active else " ; installation depuis Monitoring.exe seulement"))
+            self.b_installer.setText(f"Mettre à jour ({info['version']})")
+            tuile.set_resume(f"version {VERSION}  ·  {info['version']} disponible", "info")
+        else:
+            self.maj_etat.setText(f"Tu as la dernière version publiée ({VERSION})" if info["version"] == VERSION else
+                                  f"Tu as la {VERSION}, plus récente que celle de GitHub ({info['version']})")
+            tuile.set_resume(f"version {VERSION}  ·  à jour")
+        self.maj_points.setText("\n".join("•  " + p for p in info["nouveautes"]) if neuve else "")
+        self.maj_points.setVisible(neuve and bool(info["nouveautes"]))
+
+    def _installer_maj(self):
+        if getattr(self.f, "_maj_en_cours", False):
+            return
+        self.b_installer.setEnabled(False)
+        self.f._mettre_a_jour(github=True)              # ce bouton annonce la version de GitHub : c'est elle qu'il installe
+
+    def _maj_lancee(self, ok):
+        self.b_installer.setEnabled(True)
+        if not ok:
+            self.maj_etat.setText("Mise à jour impossible : " + (self.f.maj_auto.raison or "partage injoignable"))
+
+    def _voir_versions(self):
+        from .maj_github import PAGE
+        QDesktopServices.openUrl(QUrl(PAGE))
 
     # -- actions ----------------------------------------------------------------------------------------------------
     def choisir_palette(self, cle):

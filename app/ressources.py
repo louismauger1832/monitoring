@@ -252,12 +252,10 @@ class CarteGourmands(Verre):
         v.setSpacing(0)
         tete = QHBoxLayout()
         tete.setSpacing(8)
-        tete.addWidget(etiquette("Gourmands du moment"))
         tete.addStretch(1)
         self.resume = Puce("", None)
         tete.addWidget(self.resume)
         v.addLayout(tete)
-        v.addSpacing(8)
         self.grille = GrilleSouple(300, 0, 2)
         self.c_cpu = ColonneGourmands("PROCESSEUR", "cpu")
         self.c_ram = ColonneGourmands("MÉMOIRE", "ram")
@@ -268,9 +266,16 @@ class CarteGourmands(Verre):
         v.addSpacing(4)
         v.addWidget(self.pied)
         self.donnees = None
+        from .depliant import rendre_repliable
+        rendre_repliable(self, "Gourmands", "eclair")
 
     def set(self, d):
         self.donnees = d
+        cpu = next((x for x in d["cpu"][:1] if x.get("cpu_pct") is not None and x.get("nom")), None)
+        ram = next((x for x in d["ram"][:1] if x.get("ram_mo") is not None and x.get("nom")), None)
+        self.volet.entete.set_resume("  ·  ".join(x for x in (
+            cpu["nom"] if cpu else "", f"{ram['nom']} {F.nombre(ram['ram_mo'], 0)} Mo" if ram else "") if x),
+            None, f"{F.nombre(cpu['cpu_pct'], 0)} %" if cpu else "—")
         self.c_cpu.set(d["cpu"])
         self.c_ram.set(d["ram"])
         c = d["cpu_total_pct"]
@@ -474,7 +479,6 @@ class CarteReseau(Verre):
         v.setSpacing(0)
         tete = QHBoxLayout()
         tete.setSpacing(8)
-        tete.addWidget(etiquette("Réseau du serveur"))
         tete.addStretch(1)
         self.segments = Segments([x for x, _ in PERIODES], 1, 54, 34)
         self.segments.choisi.connect(lambda i: self.periode_changee.emit(PERIODES[i][1]))
@@ -496,10 +500,13 @@ class CarteReseau(Verre):
         self.pied = texte("Chargement…", 12, role="tres_discret", retour=True)
         v.addWidget(self.pied)
         self.donnees = None
+        from .depliant import rendre_repliable
+        rendre_repliable(self, "Réseau", "sites")
 
     def set(self, d):
         self.donnees = d
         a = d["actuel"]
+        self.volet.entete.set_resume(f"reçu  ·  ↑ {debit(a['tx_os'])} envoyé", None, f"↓ {debit(a['rx_os'])}")
         sur = f"moyenne sur {F.nombre(a['sur_s'], 0)} s" if a["sur_s"] else ""
         self.b_rx.set(debit(a["rx_os"]), sur)
         self.b_tx.set(debit(a["tx_os"]), sur)

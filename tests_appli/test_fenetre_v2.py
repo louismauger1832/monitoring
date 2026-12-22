@@ -247,8 +247,9 @@ def test_reserve_4_reglages_exception_quelconque(app, tmp_path, monkeypatch):
 def test_controles(fen):
     f, serveur = fen
     p = f.pages["serveur"]
-    assert len(p._ctrl) == 9 and p.ctrl_compte.text().startswith("9/9")
+    assert len(p._ctrl) == 9 and p.c_ctrl.volet.entete.chiffre.text() == "9/9"
     serveur.monde.variante = "attention"
     attendre(lambda: not f.sondeur.en_cours, 2)
     f.sonder()
-    assert attendre(lambda: "à voir" in p.ctrl_compte.text())
+    assert attendre(lambda: "à voir" in p.c_ctrl.volet.entete.resume.text())
+    assert p.c_ctrl.volet.ouvert                     # 1.6 : un problème ouvre sa tuile tout seul

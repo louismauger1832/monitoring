@@ -183,9 +183,12 @@ class SessionSSH(QObject):
     validation = Signal(str)              # 07/12 : lien https://login.tailscale.com/… à ouvrir (Tailscale SSH « check »)
     donnees = Signal()                    # des octets attendent dans la file de lecture
 
-    def __init__(self, hote=HOTE, port=PORT, utilisateur=UTILISATEUR, cles=None, chemin_hotes_=None, kr=None,
+    def __init__(self, hote=None, port=PORT, utilisateur=UTILISATEUR, cles=None, chemin_hotes_=None, kr=None,
                  parent=None):
         super().__init__(parent)
+        if hote is None:                      # 1.6 : le serveur réglé sur ce PC (adresse du relais)
+            from .adresses import hote as hote_regle
+            hote = hote_regle()
         self.hote, self.port, self.utilisateur = hote, int(port), utilisateur
         self.cles = cles                      # None = cles_windows()
         self.chemin_hotes = chemin_hotes_

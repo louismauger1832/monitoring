@@ -245,7 +245,7 @@ def test_pas_de_lecture_onglet_cache(relais, app, monkeypatch):
 
 def test_onglet_monitoring_dans_la_fenetre(relais, app, tmp_path, monkeypatch):
     monkeypatch.setenv("MONITORING_DOSSIER", str(tmp_path))
-    assert ("monitoring", "Monitoring", "toile") in PAGES
+    assert ("monitoring", "Agents Claude", "toile") in PAGES          # 1.6 : renommé
     f = Fenetre(dict(config.DEFAUTS, relais=relais, jeton=faux_relais.JETON, theme="sombre"))
     f.resize(1280, 860)
     f.show()

@@ -127,7 +127,7 @@ def test_fenetre_pages_v07(relais, tmp_path, monkeypatch):
     f.suivi_sauvegardes.lire()
     ps = f.pages["serveur"]
     assert attendre(lambda: ps.c_sauv2.donnees is not None)
-    assert len(ps.c_sauv2.lignes) == 4 and not ps.c_sauv.isVisibleTo(ps) and ps.c_sauv2.isVisibleTo(ps)
+    assert len(ps.c_sauv2.lignes) == 4 and not ps.c_sauv.volet.present and ps.c_sauv2.volet.present
     assert ps.c_sauv2.lignes["cloud"].etat._texte == "Désactivée"
     assert ps.c_sauv2.lignes["site"].quand.text().startswith("il y a")
     # vitesse : le bouton lance le test dans un fil, le résultat s'affiche et est gardé sur le PC

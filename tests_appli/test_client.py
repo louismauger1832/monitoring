@@ -220,7 +220,9 @@ def test_config(tmp_path, monkeypatch):
     config.ecrire(c)
     relu = json.loads((tmp_path / "Monitoring" / "config.json").read_text(encoding="utf-8"))
     # J8 : DEFAUTS s'agrandit (page Paramètres) : les clés d'origine sont toujours là, rien d'autre que DEFAUTS
-    assert {"relais", "jeton", "cloud", "utilisateur_cloud", "theme"} <= set(relu) == set(config.DEFAUTS)
+    # 1.6 : dans la copie publiée, les adresses d'exemple (cloud, tableau) ne sont jamais écrites
+    exemples = {k for k in config.CLES_EXEMPLE if config.est_exemple(config.DEFAUTS[k])}
+    assert {"relais", "jeton", "utilisateur_cloud", "theme"} <= set(relu) == set(config.DEFAUTS) - exemples
     assert config.lire()["theme"] == "clair" and config.est_configure(config.lire())
     (tmp_path / "Monitoring" / "config.json").write_text("{cassé", encoding="utf-8")
     assert config.lire()["theme"] == "sombre"     # fichier illisible : valeurs par défaut, pas de plantage

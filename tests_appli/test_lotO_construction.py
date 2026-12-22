@@ -690,7 +690,8 @@ def test_c3b_temoin_construction_bloquee(tmp_path, capsys, monkeypatch):
     with pytest.raises(SystemExit) as ex:
         CE.verifier_non_bloquee(str(t))
     assert ex.value.code == CE.CODE_BLOQUEE and "construction bloquée" in capsys.readouterr().out
-    assert CE.BLOQUEE.endswith(os.path.join("working", C.BLOQUEE))
+    # à côté de construire_exe.py, quel que soit le nom du dossier (working ici, autre chose dans une copie du dépôt)
+    assert os.path.abspath(CE.BLOQUEE) == os.path.join(os.path.dirname(os.path.abspath(CE.__file__)), C.BLOQUEE)
     # MiseAJour : code ignoré tant que le témoin est là → rien à faire (ou installation d'une version déjà construite)
     def interdit(*a, **k):
         raise AssertionError("aucune construction ne doit être lancée")

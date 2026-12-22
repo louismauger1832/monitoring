@@ -118,7 +118,7 @@ def fenetre(relais, tmp_path_factory):
 
 def test_page_dans_la_fenetre(fenetre):
     f = fenetre
-    assert ("systeme", "Système", "bouclier") in PAGES and "systeme" in f.pages
+    assert ("systeme", "Sécurité", "bouclier") in PAGES and "systeme" in f.pages
     assert [c for c, _, _ in PAGES].index("systeme") == [c for c, _, _ in PAGES].index("serveur") + 1
     assert hasattr(f.zone_notif.alertes, "systeme")
     for cle in ("alerte_ssh", "alerte_majsys", "alerte_disque_sante"):
@@ -136,6 +136,8 @@ def test_page_modes(fenetre):
         assert attendre(lambda: not p.suivi.en_cours and p.b_actualiser.isEnabled(), 10)
         assert p.c_disque.puce._texte == attendu, mode
         if mode == "non_installe":
+            for c in (p.c_securite, p.c_majsys):           # 1.6 : le détail est dans le panneau de la tuile
+                c.volet.basculer(True, animer=False)
             assert p.c_securite.absent.isVisible() and not p.c_securite.contenu_carte.isVisible()
             assert "installer_monitoring_root.sh" in p.info.text()
             assert p.c_majsys.contenu_carte.isVisible()            # apt ne demande pas root

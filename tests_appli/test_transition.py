@@ -211,6 +211,9 @@ def test_anneau_focus_defilement_molette_et_clic_ailleurs(fen):
     f._montrer_page("parametres", animer=False)
     tourner(0.3)
     page = f.pages["parametres"]
+    for s in page.mosaique.elements:                   # 1.6 : tuiles fermées au départ, la page ne défile plus
+        s.volet.basculer(True, animer=False)
+    tourner(0.2)
     barre = page.verticalScrollBar()
     assert barre.maximum() > 200                       # la page défile
     vg = list(page.vignettes.values())[0]
