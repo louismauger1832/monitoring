@@ -277,11 +277,10 @@ def test_onglet_bloc_notes_dans_la_fenetre(relais, app, tmp_path, monkeypatch):
     for taille in ((1000, 700), (960, 640)):
         f.resize(*taille)
         attendre(lambda: False, 0.2)
-        # 1.6 : Paramètres est un bouton rond du bas ; le dernier menu est « Outils », même tout déroulé
-        f.nav._ouvrir(set(f.nav.groupes), animer=False)
-        dernier = max((x.geometry() for x in (*f.nav.groupes.values(), *f.nav.elements.values())
-                       if x is not f.nav.b_reglages and not x.isHidden()), key=lambda g: g.bottom())
-        assert dernier.bottom() < f.nav.b_theme.geometry().top(), taille
+        assert max(x.geometry().bottom() for x in f.nav.groupes.values()) < f.nav.b_theme.geometry().top(), taille
+        f.nav.ouvrir("g_outils", animer=False)                  # 1.8 : ses pages sont dans le panneau de droite
+        assert f.rect().contains(f.nav.panneau.geometry()) and f.nav.elements["notes"].isVisible(), taille
+        f.nav.ouvrir(None, animer=False)
     p.zone.setPlainText("depuis la fenêtre")
     p.envoyer()
     assert attendre(lambda: not p.envoi_en_cours, 8)

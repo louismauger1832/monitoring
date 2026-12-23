@@ -116,7 +116,7 @@ def test_pilule_sans_animation_arrete_la_glissade(fen):
     assert nav._anim is not None
     nav.choisir("sites", animer=False)
     tourner(0.6)
-    cible = nav.elements["sites"].geometry()
+    cible = nav.groupes["g_sites"].geometry()         # 1.8 : la page est dans le panneau, l'entrée porte la pilule
     p = nav._pilule
     assert abs(p.x() - cible.x()) < 0.5 and abs(p.y() - cible.y()) < 0.5, (p, cible)
     assert nav.courant == "sites"

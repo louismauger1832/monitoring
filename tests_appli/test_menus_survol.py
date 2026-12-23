@@ -1,5 +1,4 @@
-"""23/12/2026 (Louis) : un menu ouvert par survol, sans clic, se replie dès que la souris passe à une autre entrée, en
-descendant comme en remontant ; ce que l'on vise ne bouge jamais sous la souris."""
+"""1.8 (Louis, 23/12/2026) : les 5 entrées ont une place fixe, les pages d'un menu s'ouvrent dans UN panneau à droite."""
 import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
@@ -14,210 +13,272 @@ def pause(ms):
 
 
 class Souris:
-    def __init__(self, fen):
-        self.fen, self.nav = fen, fen.nav
-        self.x = self.nav.mapTo(fen, QPoint(0, 0)).x() + 90
+    """Vraie souris simulée, en coordonnées de la fenêtre."""
 
-    def en(self, y, x=None):
-        """Souris à la hauteur y de la barre."""
-        self.y = y
-        haut = self.nav.mapTo(self.fen, QPoint(0, 0)).y()
-        QTest.mouseMove(self.fen.windowHandle(), QPoint(self.x if x is None else x, haut + round(y)))
+    def __init__(self, fen):
+        self.fen, self.nav, self.p = fen, fen.nav, QPoint(0, 0)
+
+    def centre(self, el, dx=0):
+        return el.mapTo(self.fen, QPoint(min(90, el.width() // 2) + dx, el.height() // 2))
+
+    def en(self, p):
+        self.p = QPoint(p)
+        QTest.mouseMove(self.fen.windowHandle(), self.p)
 
     def sur(self, el):
-        self.en(el.geometry().center().y())
+        self.en(self.centre(el))
+
+    def glisser(self, but, ms, pas=12):
+        a = QPoint(self.p)
+        for i in range(1, round(ms / pas) + 1):
+            k = i * pas / ms
+            self.en(QPoint(round(a.x() + (but.x() - a.x()) * k), round(a.y() + (but.y() - a.y()) * k)))
+            pause(pas)
 
     def dehors(self):
-        self.en(self.nav.height() / 2, self.fen.width() - 200)
+        self.en(QPoint(self.fen.width() // 2, 30))                    # titre de la page : un clic n'y fait rien
 
     def clic(self):
-        haut = self.nav.mapTo(self.fen, QPoint(0, 0)).y()
-        QTest.mouseClick(self.fen.windowHandle(), Qt.MouseButton.LeftButton, pos=QPoint(self.x, haut + round(self.y)))
+        QTest.mouseClick(self.fen.windowHandle(), Qt.MouseButton.LeftButton, pos=self.p)
 
 
-@pytest.fixture(params=[(1440, 900), (960, 640)])
+@pytest.fixture(params=[(1440, 900), (960, 640)], ids=["grande", "petite"])
 def barre(fen, request):  # noqa: F811
     fen.resize(*request.param)
     s = Souris(fen)
     s.dehors()
     fen.aller("ensemble")
-    s.nav.repos = None
-    s.nav.refermer()
-    pause(700)
-    assert s.nav.ouverts == set()
+    pause(600)
+    assert s.nav.ouvert is None and not s.nav.panneau.isVisible()
     yield s
+    s.nav.ouvrir(None)
     s.dehors()
-    pause(500)
+    pause(400)
     fen.resize(1440, 900)
 
 
-def ordre(nav):
-    return list(nav.groupes)
+def places(nav):
+    return [nav.elements["ensemble"].geometry(), *(e.geometry() for e in nav.groupes.values())]
 
 
-def tient(nav):
-    """La barre est assez haute pour tous les menus. Sinon (fenêtre très basse), un menu qui devrait sauter sous la souris
-    pour s'ouvrir ne s'ouvre qu'au clic : règle de la 1.6, gardée."""
-    return nav._total(nav.groupes) <= nav.zone.height()
+def visibles(nav):
+    return {c for c in nav.groupe_de if nav.elements[c].isVisible()}
 
 
-def test_descendre_ne_laisse_qu_un_menu(barre):
-    nav, vus = barre.nav, []
-    for g in ordre(nav):
+def test_descendre_et_remonter_rien_ne_bouge_un_seul_menu(barre):
+    """Le geste de Louis : tout parcourir, puis remonter. Chaque menu remplace le précédent, aucune entrée ne bouge."""
+    nav, p0 = barre.nav, places(barre.nav)
+    for g in (*nav.groupes, *reversed(list(nav.groupes))):
         barre.sur(nav.groupes[g])
-        y = nav.groupes[g].y()
-        for _ in range(12):
-            pause(40)
-            assert abs(nav.groupes[g].y() - y) <= 1, g          # l'entrée visée ne bouge pas, même pendant l'animation
-        assert nav.ouverts == {g} or not tient(nav) and g == "g_outils", g
-        assert nav._total(nav.ouverts) <= nav.zone.height()
-        vus.append(nav.elements[nav.pages_de[g][-1]].geometry().bottom() <= nav.zone.geometry().bottom() + 1)
-    assert all(vus)                                             # dernière page toujours dans la barre
-    for g in reversed(ordre(nav)):
-        barre.sur(nav.groupes[g])
-        pause(500)
-        assert nav.ouverts == {g} or not tient(nav) and not nav.ouverts, g
-
-
-def test_descente_continue_du_haut_vers_le_bas(barre):
-    """Le geste de Louis : la souris descend lentement, sans s'arrêter ni cliquer."""
-    nav, maxi, suite = barre.nav, 0, []
-    y = nav.zone.geometry().top() + 4.0
-    while y < nav.zone.geometry().bottom():
-        barre.en(y)
-        pause(16)
-        maxi = max(maxi, len(nav.ouverts))
-        for g in nav.ouverts:
-            if not suite or suite[-1] != g:
-                suite.append(g)
-        y += 1.6
-    assert maxi == 1
-    assert suite == ordre(nav)[:len(suite)] and (len(suite) == 4 or not tient(nav))                                  # chaque menu une fois, dans l'ordre, sans va-et-vient
-
-
-def test_vers_vue_d_ensemble_ou_dehors_tout_se_replie(barre):
-    nav = barre.nav
-    g = ordre(nav)[1]
-    barre.sur(nav.groupes[g])
-    pause(500)
-    assert nav.ouverts == {g}
+        for _ in range(10):
+            pause(35)
+            assert places(nav) == p0
+        assert nav.ouvert == g and visibles(nav) == set(nav.pages_de[g])
+        assert barre.fen.rect().contains(nav.panneau.geometry())
+        tete, page = nav.groupes[g], nav.elements[nav.pages_de[g][0]]
+        assert abs(barre.centre(tete).y() - barre.centre(page).y()) <= 1                   # en face de son entrée
     barre.sur(nav.elements["ensemble"])
     pause(500)
-    assert nav.ouverts == set()
-    barre.sur(nav.groupes[g])
-    pause(500)
-    barre.dehors()
-    pause(900)
-    assert nav.ouverts == set() and nav._r_dec.valeur == 0      # et la barre reprend sa place
+    assert nav.ouvert is None and attendre(lambda: not nav.panneau.isVisible(), 3) and places(nav) == p0
 
 
-def test_clic_garde_ouvert(barre):
+def test_balayage_sans_arret(barre):
+    nav, p0, suite = barre.nav, places(barre.nav), []
+    x = barre.centre(nav.groupes["g_sites"]).x()
+    ys = list(range(barre.centre(nav.elements["ensemble"]).y(), barre.centre(nav.groupes["g_outils"]).y() + 1, 3))
+    for y in ys + ys[::-1]:
+        barre.en(QPoint(x, y))
+        pause(14)
+        assert places(nav) == p0
+        if nav.ouvert and (not suite or suite[-1] != nav.ouvert):
+            suite.append(nav.ouvert)
+    o = list(nav.groupes)
+    assert suite == o + o[-2::-1]
+
+
+@pytest.mark.parametrize("ms", [150, 300, 500, 800, 1200, 1600])
+def test_aller_en_biais_vers_la_derniere_page(barre, ms):
+    """En ligne droite, à toutes les vitesses, la souris frôle les entrées du dessous : le menu d'origine reste."""
     nav = barre.nav
-    a, b = ordre(nav)[0], ordre(nav)[2]
-    barre.sur(nav.groupes[a])
+    for g, pages in nav.pages_de.items():
+        barre.sur(nav.groupes[g])
+        pause(350)
+        barre.glisser(barre.centre(nav.elements[pages[-1]]), ms)
+        assert nav.ouvert == g, g
+        pause(250)
+        assert nav.ouvert == g and nav.panneau.isVisible(), g
+
+
+def test_gel_de_l_appli_pendant_un_biais(barre):
+    """L'appli se fige 0,3 s alors que la souris frôle une autre entrée : le menu d'origine reste."""
+    import time
+    nav = barre.nav
+    barre.sur(nav.groupes["g_serveur"])
     pause(400)
-    barre.clic()
+    but = barre.centre(nav.elements["batterie"])
+    a = QPoint(barre.p)
+    for i in range(1, 41):
+        barre.en(a + (but - a) * i / 40)
+        if nav._vise == "g_activite" and i % 4 == 0:
+            time.sleep(.3)
+        pause(12)
+        assert nav.ouvert == "g_serveur", i
     pause(300)
-    assert nav.repos == a and nav.ouverts == {a}
-    barre.sur(nav.groupes[b])
-    pause(500)
-    assert b in nav.ouverts
-    if barre.fen.height() >= 900:
-        assert nav.ouverts == {a, b}                            # cliqué : il reste pendant qu'on regarde ailleurs
-    barre.dehors()
-    pause(900)
-    assert nav.ouverts == {a}
-    barre.sur(nav.groupes[a])
-    pause(300)
-    barre.clic()
-    pause(500)
-    assert nav.ouverts == set()                                 # deuxième clic : replié, le survol ne le rouvre pas
+    assert nav.ouvert == "g_serveur"
 
 
-def test_page_choisie_dans_un_menu_survole(barre):
+def test_choisir_en_biais(barre):
     nav = barre.nav
-    g = ordre(nav)[1]
-    barre.sur(nav.groupes[g])
-    pause(500)
-    page = nav.pages_de[g][1]
-    barre.sur(nav.elements[page])
-    pause(300)
-    assert nav.ouverts == {g}
-    y = nav.elements[page].y()
+    barre.sur(nav.groupes["g_serveur"])
+    pause(400)
+    barre.glisser(barre.centre(nav.elements["batterie"]), 600)
     barre.clic()
     pause(600)
-    assert nav.courant == page and nav.repos == g and abs(nav.elements[page].y() - y) <= 1
-    barre.dehors()
-    pause(700)
-    assert nav.ouverts == {g}
+    assert nav.courant == "batterie" and nav.ouvert is None and attendre(lambda: not nav.panneau.isVisible(), 3)
+    assert nav.groupes["g_serveur"].isChecked()
 
 
-def test_rien_ne_se_redessine_au_repos(barre):
+def test_arret_en_biais_ouvre_l_entree_visee(barre):
     nav = barre.nav
-    barre.sur(nav.groupes[ordre(nav)[0]])
+    barre.sur(nav.groupes["g_serveur"])
     pause(400)
+    barre.glisser(barre.centre(nav.groupes["g_activite"], 40), 300)
+    pause(300)
+    assert nav.ouvert == "g_activite"
+
+
+def test_pas_de_vide_entre_l_entree_et_le_panneau(barre):
+    nav = barre.nav
+    barre.sur(nav.groupes["g_activite"])
+    pause(500)
+    barre.glisser(barre.centre(nav.elements["journaux"]), 1500, 30)                        # très lentement
+    assert nav.ouvert == "g_activite"
+    pause(700)
+    assert nav.ouvert == "g_activite"                           # souris immobile dans le panneau
+
+
+@pytest.mark.parametrize("depuis_panneau", [False, True])
+def test_quitter_referme(barre, depuis_panneau):
+    nav = barre.nav
+    barre.sur(nav.groupes["g_outils"])
+    pause(500)
+    if depuis_panneau:
+        barre.sur(nav.elements["cloud"])
+        pause(300)
+    barre.dehors()
+    pause(1000)
+    assert nav.ouvert is None and attendre(lambda: not nav.panneau.isVisible(), 3)
+
+
+def test_clic_garde_ouvert_puis_se_ferme(barre):
+    nav, f = barre.nav, barre.fen
+    tete = nav.groupes["g_serveur"]
+
+    def cliquer():
+        barre.sur(tete)
+        pause(300)
+        barre.clic()
+        pause(300)
+    cliquer()
+    barre.dehors()
+    pause(1000)
+    assert nav.ouvert == "g_serveur" and nav.epingle            # cliqué : il reste
+    barre.clic()                                                # clic ailleurs
+    pause(400)
+    assert nav.ouvert is None
+    cliquer()
+    barre.clic()                                                # deuxième clic
+    pause(500)
+    assert nav.ouvert is None
     barre.dehors()
     pause(400)
-    assert attendre(lambda: not any(r._actif for r in (*nav._r_ouv.values(), nav._r_dec)), 4) and nav._reste == 0
+    cliquer()
+    QTest.keyClick(f, Qt.Key.Key_Escape)
+    pause(400)
+    assert nav.ouvert is None and not nav.epingle
+    assert nav.elements["ensemble"].isChecked() and not tete.isChecked()
+    barre.dehors()
+    pause(400)
+    cliquer()
+    barre.sur(nav.groupes["g_sites"])                           # un autre menu survolé prend la place
+    pause(400)
+    assert nav.ouvert == "g_sites" and not nav.epingle
 
 
-def test_arret_entre_deux_entrees_ne_replie_rien(barre):
-    nav, g = barre.nav, "g_serveur"
-    barre.sur(nav.groupes[g])
+@pytest.mark.parametrize("attente", [0, 1000])
+def test_clavier(barre, attente):
+    nav = barre.nav
+    tete = nav.groupes["g_activite"]
+    barre.sur(tete)                                             # souris posée dessus : le clavier marche pareil
+    pause(attente)                                              # panneau pas encore ouvert, ou déjà ouvert
+    tete.setFocus()
+    QTest.keyClick(tete, Qt.Key.Key_Space)
+    pause(400)
+    assert nav.ouvert == "g_activite" and nav.elements["journaux"].hasFocus()
+    barre.dehors()
+    QTest.keyClick(nav.elements["journaux"], Qt.Key.Key_Space)
     pause(500)
-    suite = [nav.groupes[g], *(nav.elements[c] for c in nav.pages_de[g])]
-    for a, b in zip(suite, suite[1:]):
-        barre.sur(a)
-        pause(160)
-        assert b.geometry().top() - a.geometry().bottom() > 1
-        barre.en(a.geometry().bottom() + 1)
-        pause(900)
-        assert nav.ouverts == {g}, a.cle
-    barre.en(nav.zone.geometry().bottom() - 2)                  # sous la dernière entrée : tout se replie
+    assert nav.courant == "journaux" and nav.ouvert is None and tete.hasFocus()
+    QTest.keyClick(tete, Qt.Key.Key_Space)
+    pause(300)
+    assert nav.epingle
+    nav.b_theme.setFocus()                                      # encore dans la barre : reste ouvert
+    assert nav.ouvert == "g_activite"
+    barre.fen.pages["journaux"].setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    barre.fen.pages["journaux"].setFocus()                      # sorti du menu : fermé
+    pause(300)
+    assert nav.ouvert is None
+
+
+@pytest.mark.parametrize("epingle", [False, True])
+def test_jamais_de_panneau_oublie(barre, epingle):
+    nav, f = barre.nav, barre.fen
+    nav.ouvrir("g_serveur", animer=False, epingle=epingle)
+    f.aller("sites")
+    pause(500)
+    assert nav.ouvert is None and attendre(lambda: not nav.panneau.isVisible(), 3)
+    nav.ouvrir("g_serveur", animer=False, epingle=epingle)
+    f.basculer_theme()
     pause(900)
-    assert nav.ouverts == set()
+    assert nav.panneau.isVisible()
+    f.basculer_theme()
+    f.hide()
+    assert nav.ouvert is None and not nav.epingle
+    f.show()
+    pause(400)
+    assert not nav.panneau.isVisible()
+
+
+def test_clic_dans_la_marge_du_panneau(barre):
+    nav = barre.nav
+    nav.ouvrir("g_serveur", animer=False, epingle=True)
+    barre.en(nav.panneau.mapTo(barre.fen, QPoint(nav.panneau.width() - 4, nav.panneau.height() // 2)))
+    barre.clic()
+    pause(200)
+    assert nav.ouvert == "g_serveur"
 
 
 def test_sortie_ratee_par_qt_puis_retour(barre):
     nav, g = barre.nav, "g_serveur"
     barre.sur(nav.groupes[g])
-    pause(500)
+    pause(400)
     nav._filet.desarmer()                                       # il s'arrête en se déclenchant
     nav.refermer()                                              # ce que fait le filet de sécurité
-    pause(500)
-    assert nav.ouverts == set()
-    barre.en(nav.groupes[g].geometry().center().y() + 3)
     pause(400)
-    assert nav.ouverts == {g}
-    assert nav._filet.t.isActive()                              # une 2e sortie ratée sera rattrapée aussi
-
-
-def test_clic_tres_rapide_ne_laisse_rien_d_autre(barre):
-    nav = barre.nav
-    a, b = ordre(nav)[0], ordre(nav)[1]
-    barre.sur(nav.groupes[a])
-    pause(300)
-    barre.clic()
-    barre.sur(nav.groupes[b])
-    pause(500)
-    barre.sur(nav.groupes[a])
-    barre.clic()
-    pause(500)
-    assert nav.repos is None and nav.ouverts == set()
-
-
-def test_geste_vif_la_cible_ne_bouge_pas(barre):
-    """Un geste rapide vise l'endroit vu au départ : l'entrée doit y être encore à l'arrivée."""
-    nav = barre.nav
-    barre.sur(nav.groupes["g_sites"])
-    pause(500)
-    barre.sur(nav.groupes["g_serveur"])
-    pause(700)
-    cible = nav.groupes["g_activite"]
-    y0, but = cible.y(), cible.geometry().center().y()
-    while barre.y < but:
-        barre.en(min(but, barre.y + 22))
-        pause(8)
-    assert abs(cible.y() - y0) <= 2
+    assert nav.ouvert is None
+    barre.en(barre.p + QPoint(0, 3))
     pause(400)
-    assert nav.ouverts == {"g_activite"}
+    assert nav.ouvert == g and nav._filet.t.isActive()
+
+
+def test_redimensionner_menu_ouvert_et_repos(barre):
+    nav, f = barre.nav, barre.fen
+    nav.ouvrir("g_outils", animer=False)
+    for t in ((960, 640), (1300, 700), (1440, 900)):
+        f.resize(*t)
+        pause(150)
+        assert f.rect().contains(nav.panneau.geometry()), t
+        assert abs(barre.centre(nav.groupes["g_outils"]).y() - barre.centre(nav.elements["cloud"]).y()) <= 1
+    nav.ouvrir(None)
+    assert attendre(lambda: not nav._r_ouv._actif, 4)           # rien ne se redessine au repos
+    assert not nav._t_survol.isActive()

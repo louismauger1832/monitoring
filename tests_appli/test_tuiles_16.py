@@ -161,12 +161,7 @@ def test_barre_groupes(fen):
     nav = fen.nav
     assert len(GROUPES) == 5 and set(nav.elements) == {c for c, _, _ in PAGES}
     fen.aller("batterie")
-    assert "g_serveur" in nav.ouverts or nav.groupe_de["batterie"] in nav.ouverts
-    nav.refermer()
-    assert nav.ouverts == {nav.groupe_de["batterie"]}      # au repos : un seul menu
-    fen.aller("ensemble")
-    nav.refermer()
-    assert nav.ouverts == set()
+    assert nav.ouvert is None and nav.groupes["g_serveur"].isChecked()      # 1.8 : rien d'ouvert au repos
     for g, el in nav.groupes.items():                       # libellé jamais coupé
         place = nav.zone.width() - 46 - 28
         assert el.fontMetrics().horizontalAdvance(el.text()) <= place, (g, place)
@@ -183,24 +178,6 @@ def test_probleme_signale_avant_que_la_tuile_existe(app):
     assert a.volet.ouvert and not a.isHidden()
     a.volet.signaler(False)
     assert not a.volet.ouvert
-
-
-def test_fenetre_basse_le_survol_ne_deplace_pas_le_menu_vise(fen):
-    nav = fen.nav
-    fen.resize(960, 640)
-    attendre(lambda: False, .4)
-    ordre = list(nav.groupes)
-    for repos in ordre:
-        for vise in ordre:
-            nav.repos = repos
-            nav._ouvrir({repos}, animer=False)
-            y = nav.groupes[vise].y()
-            nav._vise = vise
-            nav._survoler()
-            nav._ouvrir(nav.ouverts, animer=False)
-            assert nav.groupes[vise].y() == y, (repos, vise)
-            assert nav._total(nav.ouverts) <= nav.zone.height()
-    fen.resize(1440, 900)
 
 
 def test_vue_d_ensemble_jamais_plus_large_que_la_fenetre(fen):

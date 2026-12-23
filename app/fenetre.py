@@ -13,7 +13,7 @@ from pathlib import Path
 from datetime import datetime
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal, QObject
-from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QLinearGradient, QPainterPath, QRadialGradient, QBrush, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainterPath, QRadialGradient, QBrush, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -107,8 +107,8 @@ class ElementNav(QAbstractButton):
         """genre (1.6) : « page » (entrée seule), « groupe » (menu avec chevron) ou « enfant » (page d'un menu)."""
         super().__init__(parent)
         self.cle, self.icone, self.genre = cle, icone, genre
-        self.apparition = 1.0             # enfant : opacité pendant que le menu se déroule
-        self.angle = 0.0                  # groupe : chevron (0 = replié, 90 = déroulé)
+        self.apparition = 1.0             # enfant : opacité pendant que le panneau s'ouvre
+        self.tenu = 0.0                   # groupe : reste allumé tant que son panneau est ouvert
         self.setText(libelle)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -178,7 +178,7 @@ class ElementNav(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect())
         enfant = self.genre == "enfant"
-        s = max(0.0, min(1.0, self._survol))
+        s = max(0.0, min(1.0, max(self._survol, self.tenu)))
         if enfant and self.apparition < 1:
             p.setOpacity(max(0.0, min(1.0, self.apparition)))
             p.translate(-14 * (1 - self.apparition), 0)          # les pages arrivent en cascade, de la gauche
@@ -195,15 +195,15 @@ class ElementNav(QAbstractButton):
         if self.isChecked():
             coul = QColor("#ffffff")
         else:
-            coul = melange(t["discret"], t["texte"], self._survol)
+            coul = melange(t["discret"], t["texte"], s)
         c_ic = 17 if enfant else 19
-        x_txt = 62 if enfant else 46
+        x_txt = 44 if enfant else 46
         g_ic, dx = c_ic * (1 + .16 * s), 0 if self.genre == "groupe" else 3 * s                   # survol : l'icône grossit, le texte avance un peu
-        icones.dessiner(p, self.icone, QRectF((34 if enfant else 16) + (c_ic - g_ic) / 2, r.center().y() - g_ic / 2,
+        icones.dessiner(p, self.icone, QRectF((15 if enfant else 16) + (c_ic - g_ic) / 2, r.center().y() - g_ic / 2,
                                               g_ic, g_ic), coul)
         if self.genre == "groupe":
             from .depliant import dessiner_chevron
-            dessiner_chevron(p, QPointF(r.right() - 18, r.center().y()), self.angle, coul)
+            dessiner_chevron(p, QPointF(r.right() - 18, r.center().y()), 0, coul)
         p.setPen(coul)
         p.setFont(self.font())
         from PySide6.QtGui import QFontMetrics
@@ -228,17 +228,107 @@ class ElementNav(QAbstractButton):
         p.end()
 
 
+def dessiner_pilule(p, r):
+    """Pilule de la page affichée : halo, dégradé, filet clair (barre et panneau)."""
+    t = theme.courant()
+    for i in range(5):
+        k = (i + 1) / 5
+        rr = r.adjusted(-3 * k, 3 + 2 * k, 3 * k, 4 + 6 * k)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(alpha(t["bleu_vif"], .13 * (1 - k)))
+        p.drawRoundedRect(rr, rr.height() / 2, rr.height() / 2)
+    g = QLinearGradient(r.topLeft(), r.bottomRight())
+    g.setColorAt(0, t["degrade"])                   # lot 3 : début du dégradé selon la palette
+    g.setColorAt(.5, t["bleu_vif"])
+    g.setColorAt(1, t["violet"])
+    p.setBrush(QBrush(g))
+    p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+    p.setPen(QPen(QColor(255, 255, 255, 120), 1))
+    p.drawLine(QPointF(r.left() + r.height() / 2, r.top() + .8), QPointF(r.right() - r.height() / 2, r.top() + .8))
+
+
+class PanneauMenu(QWidget):
+    """1.8 : pages d'un menu, posées à DROITE de la barre, par-dessus la page. Il n'y en a qu'un : un seul menu peut donc
+    être ouvert. Il commence au bord de l'entrée (pas de vide à traverser avec la souris)."""
+    LARGEUR, H_PAGE, ECART = 200, 40, 2
+    GAUCHE, BORD, MARGE = 16, 16, 8            # passage transparent, place de l'ombre, intérieur
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.k = 0.0
+        self.pages = []
+        self.setMouseTracking(True)
+        self.hide()
+
+    def mousePressEvent(self, e):
+        e.accept()                               # marge ou ombre : ce n'est pas un clic « ailleurs »
+
+    def carte(self):
+        return QRectF(self.rect()).adjusted(self.GAUCHE, self.BORD, -self.BORD, -self.BORD)
+
+    def remplir(self, pages):
+        for el in self.pages:
+            if el not in pages:
+                el.hide()
+        self.pages = pages
+        h = len(pages) * (self.H_PAGE + self.ECART) - self.ECART
+        self.resize(self.GAUCHE + self.LARGEUR + self.BORD, h + 2 * (self.MARGE + self.BORD))
+        for i, el in enumerate(pages):
+            el.setFixedHeight(self.H_PAGE)
+            el.setGeometry(self.GAUCHE + self.MARGE, self.BORD + self.MARGE + i * (self.H_PAGE + self.ECART),
+                           self.LARGEUR - 2 * self.MARGE, self.H_PAGE)
+            el.show()
+
+    def poser_k(self, k):
+        self.k = max(0.0, min(1.0, k))
+        n = len(self.pages)
+        for i, el in enumerate(self.pages):
+            el.apparition = max(0.0, min(1.0, 1.4 * (self.k * (1 + .2 * (n - 1)) - .2 * i) - .4))   # l'une après l'autre
+        self.setVisible(self.k > .02)
+        self.update()
+
+    def paintEvent(self, e):
+        t = theme.courant()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setOpacity(self.k)
+        p.translate(-12 * (1 - self.k), 0)                       # il sort de la barre
+        r = self.carte()
+        p.setPen(Qt.PenStyle.NoPen)
+        for i in range(7):                                       # ombre douce
+            m = 2.0 * (i + 1)
+            p.setBrush(alpha(t["ombre"], t["ombre"].alphaF() * .20 * (1 - i / 7)))
+            p.drawRoundedRect(r.adjusted(-m * .7, -m * .4, m * .7, m), 24 + m * .5, 24 + m * .5)
+        p.setBrush(alpha(t["fond"], .97))                        # presque opaque : la page dessous ne gêne pas la lecture
+        p.drawRoundedRect(r, 24, 24)
+        g = QLinearGradient(r.topLeft(), r.bottomLeft())
+        g.setColorAt(0, t["verre_haut"])
+        g.setColorAt(1, t["verre_bas"])
+        p.setBrush(QBrush(g))
+        b = QLinearGradient(r.topLeft(), r.bottomLeft())
+        b.setColorAt(0, t["lisere_haut"])
+        b.setColorAt(.5, t["lisere_milieu"])
+        b.setColorAt(1, t["lisere_bas"])
+        p.setPen(QPen(QBrush(b), 1))
+        p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 24, 24)
+        for el in self.pages:
+            if el.isChecked():
+                p.setOpacity(self.k * el.apparition)
+                dessiner_pilule(p, QRectF(el.geometry()))
+        p.end()
+
+
 class Nav(Verre):
-    """1.6 : 5 entrées. Un menu se déroule au clic (il reste ouvert) ou au survol. 23/12/2026 (Louis) : ouvert par
-    survol sans clic, il se replie dès que le curseur passe sur une autre entrée, au-dessus comme au-dessous. Au repos,
-    un seul menu est ouvert : `repos`, celui de la page affichée ou le dernier cliqué.
-    Ce que l'on vise ne bouge jamais sous la souris : `_point` retient l'élément visé et sa hauteur ; quand un menu se
-    replie au-dessus, ce sont les entrées du haut qui descendent (décalage `_r_dec`, rendu quand la souris s'en va)."""
+    """5 entrées à place FIXE et un panneau à droite (1.8, Louis). Règles de construction :
+    1. la place d'une entrée ne dépend que de la barre, jamais d'un menu ouvert : rien ne peut bouger sous la souris ;
+    2. un seul état, `ouvert` (un menu ou None) : deux menus ouverts sont impossibles ;
+    3. barre et panneau forment une seule zone : la quitter ferme le menu, sauf s'il a été cliqué (`epingle`), qui se
+       ferme au 2e clic, au clic ailleurs, avec Échap ou quand une page est choisie."""
     choisi = Signal(str)
     DELAI_SURVOL_MS = 110
     DELAI_SORTIE_MS = 320
-    RATTRAPAGE = .35          # px remontés par px de souris vers le bas (moitié vers le haut)…
-    LENT = 400                # … si elle va moins vite (px/s) : un geste vif vise un endroit, il ne doit pas bouger
+    DELAI_BIAIS_MS = 140      # tant que la souris avance vers le panneau, l'entrée frôlée attend ; elle s'arrête : ouvert
+    H_ENTREE, ECART = 44, 4
 
     def __init__(self, parent=None):
         super().__init__(parent, padding=(12, 18, 12, 14), survol=False)
@@ -261,7 +351,7 @@ class Nav(Verre):
         marque.addStretch(1)
         v.addLayout(marque)
         v.addSpacing(14)
-        self.zone = QWidget()                 # place réservée : entrées et pages y sont posées à la main (_placer)
+        self.zone = QWidget()                 # place des entrées, posées à la main (_placer)
         self.zone.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         v.addWidget(self.zone, 1)
         bas = QHBoxLayout()
@@ -281,7 +371,8 @@ class Nav(Verre):
         infos = {c: (l, i) for c, l, i in PAGES}
         self.elements = {}                    # page -> élément (Paramètres : le bouton rond)
         self.groupes = {}                     # menu -> élément d'en-tête
-        self.pages_de, self.groupe_de, self._r_ouv = {}, {}, {}
+        self.pages_de, self.groupe_de = {}, {}
+        self.panneau = PanneauMenu(self)      # passé à la fenêtre au premier affichage (showEvent)
         for cle, lib, ic, pages in GROUPES:
             if not pages:
                 el = self.elements[cle] = ElementNav(cle, lib, ic, self)
@@ -290,22 +381,22 @@ class Nav(Verre):
             g = self.groupes[cle] = ElementNav(cle, lib, ic, self, "groupe")
             g.clicked.connect(lambda _=False, c=cle: self._clic_groupe(c))
             self.pages_de[cle] = pages
-            self._r_ouv[cle] = Ressort(self, 0.0, 300, 34.6, quand=lambda _v: self._placer())
             for c in pages:
-                el = self.elements[c] = ElementNav(c, *infos[c], self, "enfant")
+                el = self.elements[c] = ElementNav(c, *infos[c], self.panneau, "enfant")
                 el.clicked.connect(lambda _=False, c=c: self.choisir(c))
                 el.hide()
                 self.groupe_de[c] = cle
         for el in (*self.elements.values(), *self.groupes.values()):
             el.installEventFilter(self)
+        self.panneau.installEventFilter(self)
+        self._r_ouv = Ressort(self, 0.0, 300, 34.6, quand=self._derouler)
         self.elements["parametres"] = self.b_reglages
-        self._point = None                    # (élément visé, sa hauteur dans la zone) : il ne bouge pas
-        self._r_dec = Ressort(self, 0.0, 300, 34.6, quand=lambda _v: self._placer())
-        self._y_souris, self._t_souris, self._reste = None, 0.0, 0.0
         self.setMouseTracking(True)
-        self._pos_repli = None                # curseur au moment d'un repli : une entrée qui passe dessous n'ouvre rien
-        self.repos = None
-        self.ouverts = set()
+        self.ouvert = None                    # menu dont le panneau est affiché
+        self.epingle = False                  # ouvert par un clic
+        self._montre = None                   # menu encore dessiné pendant la fermeture
+        self._au_clavier = self._focus_page = self._biais = False
+        self._trace = []                      # derniers points de la souris : va-t-elle vers le panneau ?
         self.courant = None
         self._ancre = None        # élément qui porte la pilule
         self._pilule = None       # QRectF animé
@@ -319,172 +410,155 @@ class Nav(Verre):
         self._t_sortie = QTimer(self)
         self._t_sortie.setSingleShot(True)
         self._t_sortie.timeout.connect(self.refermer)
-        self._filet = FiletSurvol(self, self._t_sortie.start)
+        self._filet = FiletSurvol(self, self._sortie_ratee)
         self._t_sortie.setInterval(self.DELAI_SORTIE_MS)
 
     # -------------------------------------------------------------- menus
-    def _hauteurs(self):
-        """(entrée, page d'un menu, écart) : tout tient même avec tous les menus déroulés, jusqu'à 28 px par page."""
-        nb_e, nb_p = len(GROUPES), len(self.groupe_de)
-        k = max(.74, min(1.0, self.zone.height() / (nb_e * 48 + nb_p * 40)))
-        return int(44 * k), int(36 * k), 2 if k < .9 else 4       # arrondi vers le bas : la dernière page tient toujours
-
-    def _total(self, ouverts):
-        h, hp, e = self._hauteurs()
-        return len(GROUPES) * (h + e) + sum(len(self.pages_de[g]) * (hp + 2) for g in ouverts)
-
-    def _hauteurs_de(self, ouverture):
-        """({clé: hauteur dans la zone}, total), sans décalage ; `ouverture(menu)` de 0 (replié) à 1 (déroulé)."""
-        h, hp, ecart = self._hauteurs()
-        y, ys = 0.0, {}
-        for cle, _l, _i, pages in GROUPES:
-            ys[cle] = y
-            y += h + ecart
-            if pages:
-                o = ouverture(cle)
-                for i, c in enumerate(pages):
-                    ys[c] = y + i * (hp + 2) * o - (1 - o) * 6
-                y += len(pages) * (hp + 2) * o
-        return ys, y
-
     def _placer(self):
         z = self.zone.geometry()
-        h, hp, _e = self._hauteurs()
-        ouv = {g: max(0.0, min(1.0, r.valeur)) for g, r in self._r_ouv.items()}
-        ys, total = self._hauteurs_de(ouv.get)
-        if self._point is not None:
-            el, y = self._point
-            self._r_dec.valeur = self._r_dec.cible = y - ys[el.cle]
-            self._r_dec.vitesse = 0.0
-        dec = max(0.0, min(self._r_dec.valeur, z.height() - total))
-        for cle, _l, _i, pages in GROUPES:
-            tete = self.groupes.get(cle) or self.elements[cle]
-            if tete.height() != h:
-                tete.setFixedHeight(h)
-            tete.setGeometry(z.left(), round(z.top() + dec + ys[cle]), z.width(), h)
-            if not pages:
-                continue
-            o = ouv[cle]
-            tete.angle = 90 * o
-            tete.update()
-            n = len(pages)
-            for i, c in enumerate(pages):
-                el = self.elements[c]
-                if el.height() != hp:
-                    el.setFixedHeight(hp)
-                el.setGeometry(z.left(), round(z.top() + dec + ys[c]), z.width(), hp)
-                el.apparition = max(0.0, min(1.0, 1.4 * (o * (1 + .2 * (n - 1)) - .2 * i) - .4))   # l'une après l'autre
-                el.setVisible(o > .02)
-                el.update()
+        for i, (cle, _l, _i, _p) in enumerate(GROUPES):
+            el = self.groupes.get(cle) or self.elements[cle]
+            el.setGeometry(z.left(), z.top() + i * (self.H_ENTREE + self.ECART), z.width(), self.H_ENTREE)
+        self._placer_panneau()
         self._poser_pilule()
 
-    def _fixer(self, el):
-        """`el` reste où il est pendant que les menus bougent ; None : tout revient en place."""
-        if el is not None:
-            self._point = (el, el.y() - self.zone.geometry().top())
-        elif self._point is not None or self._r_dec.valeur:
-            self._point = None
-            if self.isVisible():
-                self._r_dec.vers(0.0)
-            else:
-                self._r_dec.poser(0.0)
+    def _placer_panneau(self):
+        """1re page en face de l'entrée ; remonté seulement si la fenêtre est trop basse."""
+        pan, hote = self.panneau, self.panneau.parentWidget()
+        if self._montre is None or hote is None:
+            return
+        el = self.groupes[self._montre]
+        coin = el.mapTo(hote, QPoint(el.width(), el.height() // 2)) if hote is not self else el.geometry().topRight()
+        y = coin.y() - pan.BORD - pan.MARGE - pan.H_PAGE // 2
+        pan.move(coin.x(), max(0, min(y, hote.height() - pan.height())))
 
-    def _ouvrir(self, ouverts, animer=True, garder=None):
-        """`garder` : menu demandé à l'instant. Fenêtre basse : la place manque, les autres se replient."""
-        self.ouverts = set(ouverts)
-        for g in sorted(self.ouverts, key=lambda x: (x == garder, x == self.repos)):
-            if self._total(self.ouverts) <= self.zone.height() or len(self.ouverts) == 1:
-                break
-            self.ouverts.discard(g)
-        for g, r in self._r_ouv.items():
-            v = 1.0 if g in self.ouverts else 0.0
-            if animer and self.isVisible():
-                if r.cible != v:
-                    r.vers(v)
-            elif r.valeur != v or r.cible != v:
-                r.poser(v)
-            self.groupes[g].setAccessibleDescription("Déroulé" if v else "Replié")
-        self._placer()
-        self._viser_pilule(animer)
-        self.maj_tons()
+    def _derouler(self, v):
+        self.panneau.poser_k(v)
+        for g, el in self.groupes.items():
+            el.tenu = self.panneau.k if g == self._montre else 0.0
+            el.update()
+        if v <= .02 and self.ouvert is None:
+            self._montre = None
+        if self._focus_page and self.ouvert and self.panneau.k > .3:
+            self._focus_page = False
+            self.elements[self.pages_de[self.ouvert][0]].setFocus(Qt.FocusReason.TabFocusReason)
+
+    def ouvrir(self, g, animer=True, epingle=False):
+        """SEUL endroit qui change le menu ouvert ; `g` = None : tout est fermé."""
+        self._t_survol.stop()
+        self._t_sortie.stop()
+        self.epingle, self._focus_page = bool(g and epingle), False
+        app = QApplication.instance()
+        app.removeEventFilter(self)
+        if self.epingle:
+            app.installEventFilter(self)                         # clic ailleurs, Échap
+        if g != self.ouvert:
+            self.ouvert = g
+            for x, el in self.groupes.items():
+                el.setAccessibleDescription("Déroulé" if x == g else "Replié")
+            if g is not None:
+                change = self._montre not in (None, g)
+                self._montre = g
+                self.panneau.remplir([self.elements[c] for c in self.pages_de[g]])
+                self._placer_panneau()
+                self.panneau.raise_()
+                if change:
+                    self._r_ouv.valeur = min(self._r_ouv.valeur, .45)      # d'un menu à l'autre : fondu plus court
+        v = 1.0 if g else 0.0
+        if animer and self.isVisible():
+            if self._r_ouv.cible != v or self._r_ouv.valeur != v:
+                self._r_ouv.vers(v)
+        else:
+            self._r_ouv.poser(v)
+        if g:
+            self._filet.armer()
 
     def refermer(self):
-        """Souris sortie des entrées : il ne reste que le menu de repos."""
-        self._t_survol.stop()
+        """Souris sortie de la barre et du panneau."""
         self._vise = None                              # sortie ratée par Qt : au retour, le menu se rouvre
-        self._pos_repli = QCursor.pos()
-        self._y_souris = None
-        self._fixer(None)
-        voulu = {self.repos} if self.repos else set()
-        if self.ouverts != voulu:
-            self._ouvrir(voulu)
+        self._trace.clear()
+        if not self.epingle:
+            self.ouvrir(None)
 
-    def _rattraper(self, y):
-        """Le vide laissé en haut se résorbe pendant que la souris bouge (jamais quand elle est immobile)."""
-        avant, self._y_souris = self._y_souris, y
-        if avant is None or self._point is None or self._r_dec.valeur <= 0:
-            return
-        dy = y - avant
-        from .anim import Horloge, phase
-        dt, self._t_souris = min(.016, max(.001, phase() - self._t_souris)), phase()
-        if not dy or abs(dy) / dt > self.LENT:
-            return
-        if not self._reste:
-            Horloge.get().abonner(self._pas_souris)              # une fois par image, quelle que soit la souris
-        self._reste += dy * self.RATTRAPAGE if dy > 0 else -dy * self.RATTRAPAGE / 2
-
-    def _pas_souris(self, _dt):
-        from .anim import Horloge
-        Horloge.get().desabonner(self._pas_souris)
-        pas, self._reste = min(self._r_dec.valeur, self._reste), 0.0
-        if pas > 0 and self._point is not None:
-            self._point = (self._point[0], self._point[1] - pas)
-            self._placer()
+    def _sortie_ratee(self):
+        """Filet : la souris n'est plus dans la barre ; si elle n'est pas dans le panneau non plus, on referme."""
+        from .anim import curseur_dans
+        if self.panneau.isVisible() and curseur_dans(self.panneau)[0]:
+            self._filet.armer()
+        else:
+            self._t_sortie.start()
 
     def _clic_groupe(self, g):
-        self._t_survol.stop()
-        self._fixer(self.groupes[g] if self.underMouse() else None)
-        if g in self.ouverts and self.repos == g:
-            self.repos = None                          # deuxième clic : replié
-            self._ouvrir(())
-        else:
-            self.repos = g                             # déroulé (ou déjà déroulé par le survol : il reste)
-            self._ouvrir({g}, garder=g)
+        self._viser_pilule()                           # Qt vient d'inverser l'état coché du bouton
+        if self.ouvert == g and self.epingle:
+            self.ouvrir(None)                          # deuxième clic
+            return
+        self.ouvrir(g, epingle=True)
+        self._focus_page = self._au_clavier            # donné quand le panneau est visible (_derouler)
+        self._derouler(self._r_ouv.valeur)             # tout de suite si le survol l'avait déjà ouvert
 
     def _survoler(self):
-        """L'entrée visée ouvre son menu ; tout autre menu ouvert par survol se replie."""
-        el = self.groupes.get(self._vise) or self.elements.get(self._vise)
-        if el is None:
+        """L'entrée visée ouvre son menu, à la place de l'autre ; « Vue d'ensemble » n'en a pas : tout se ferme."""
+        if self._biais:                                # l'appli a pu se figer : les mouvements en attente passent d'abord
+            self._biais = False
+            self._t_survol.start(40)
             return
-        g = self._vise if self._vise in self.groupes else self.groupe_de.get(self._vise)
-        repos = {self.repos} if self.repos else set()
-        haut, place = el.y() - self.zone.geometry().top(), self.zone.height()
-        for voulu in ([{g} | repos, {g}] if g else [repos]):
-            ys, total = self._hauteurs_de(lambda x: float(x in voulu))
-            dec = haut - ys[self._vise]
-            if -1 <= dec and dec + total <= place + 1:
-                break
-        else:                                          # fenêtre trop basse : rien ne s'ouvre, le reste se replie
-            voulu = self.ouverts & ({g} | repos)
-        self._fixer(el)
-        if voulu != self.ouverts:
-            self._ouvrir(voulu, garder=g)
+        if self._vise in self.groupes and self._vise != self.ouvert:
+            self.ouvrir(self._vise)
+        elif self._vise in self.elements and self.ouvert:
+            self.ouvrir(None)
+
+    def _vers_panneau(self, pos):
+        """La souris va-t-elle vers le panneau ouvert ? Triangle entre un point récent et le bord gauche du panneau."""
+        if not self._trace or self._trace[-1] != pos:
+            self._trace.append(pos)
+        while len(self._trace) > 2 and (pos - self._trace[1]).manhattanLength() >= 16:
+            self._trace.pop(0)                         # direction jugée sur 16 px, quelle que soit la vitesse
+        a, pan = self._trace[0], self.panneau
+        if self.ouvert is None or not pan.isVisible() or pos.x() <= a.x():
+            return False
+        c = pan.mapToGlobal(QPoint(pan.GAUCHE, pan.BORD))
+        long = c.x() - a.x()
+        if long <= 0:
+            return True
+        y = a.y() + (pos.y() - a.y()) * long / (pos.x() - a.x())           # où elle arrivera au bord du panneau
+        return c.y() - 12 <= y <= c.y() + pan.height() - 2 * pan.BORD + 12
 
     def eventFilter(self, obj, ev):
         t = ev.type()
-        if isinstance(obj, ElementNav):
+        if t in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress) and isinstance(obj, ElementNav):
+            self._au_clavier = t == QEvent.Type.KeyPress
+        if self.epingle and t in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.FocusIn):
+            if t == QEvent.Type.KeyPress:
+                if ev.key() == Qt.Key.Key_Escape:
+                    g = self.ouvert
+                    self.ouvrir(None)
+                    self.groupes[g].setFocus(Qt.FocusReason.OtherFocusReason)
+                    return True
+            elif isinstance(obj, QWidget) and obj is not self.panneau and obj is not self \
+                    and not self.panneau.isAncestorOf(obj) and not self.isAncestorOf(obj):
+                self.ouvrir(None)                      # clic ailleurs (il garde son effet) ou Tab sorti du menu
+            return False
+        dans_panneau = obj is self.panneau or isinstance(obj, ElementNav) and obj.genre == "enfant"
+        if dans_panneau:
             if t in (QEvent.Type.Enter, QEvent.Type.MouseMove):
-                self._rattraper(ev.globalPosition().y())
-                if t == QEvent.Type.MouseMove and self._vise == obj.cle:
-                    return False
-                if self._pos_repli is not None and \
-                        (ev.globalPosition().toPoint() - self._pos_repli).manhattanLength() <= 1:
-                    return False                       # c'est l'entrée qui a bougé, pas la souris
-                self._pos_repli = None
-                self._vise = obj.cle
                 self._t_sortie.stop()
-                self._filet.armer()                    # retour après une sortie ratée par Qt : pas de nouvel Enter
-                self._t_survol.start(self.DELAI_SURVOL_MS)
+                self._t_survol.stop()
+                self._vise = None
+                self._trace.clear()
+            elif t == QEvent.Type.Leave and obj is self.panneau:
+                self._t_sortie.start()
+        elif isinstance(obj, ElementNav):
+            if t in (QEvent.Type.Enter, QEvent.Type.MouseMove):
+                biais = self._vers_panneau(ev.globalPosition().toPoint())
+                self._t_sortie.stop()
+                if self._vise != obj.cle:
+                    self._vise, self._biais = obj.cle, biais
+                    self._filet.armer()                # retour après une sortie ratée par Qt : pas de nouvel Enter
+                    self._t_survol.start(self.DELAI_BIAIS_MS if biais else self.DELAI_SURVOL_MS)
+                elif biais and self._t_survol.isActive():
+                    self._biais = True
+                    self._t_survol.start(self.DELAI_BIAIS_MS)               # elle avance toujours vers le panneau
             elif t == QEvent.Type.Leave:
                 self._vise = None
                 self._t_survol.stop()
@@ -492,15 +566,12 @@ class Nav(Verre):
         return False
 
     def mouseMoveEvent(self, e):
-        """Souris dans l'interstice entre deux entrées : rien ne se replie."""
+        """Souris dans l'interstice entre deux entrées : rien ne se ferme."""
         z, y = self.zone.geometry(), e.position().y()
-        haut = self.elements[GROUPES[0][0]].y()
-        bas = max(x.geometry().bottom() for x in (*self.groupes.values(), *self.elements.values()) if x.parent() is self
-                  and isinstance(x, ElementNav) and x.isVisible())
-        if haut <= y <= bas and z.left() <= e.position().x() <= z.right():
+        if z.top() <= y <= z.top() + len(GROUPES) * (self.H_ENTREE + self.ECART) and e.position().x() >= z.left():
             self._t_sortie.stop()
-        elif not self._t_sortie.isActive() and (self.ouverts != {self.repos} - {None} or self._point is not None):
-            self._t_sortie.start()                               # dans le vide de la barre : comme dehors
+        elif self.ouvert and (self._vers_panneau(e.globalPosition().toPoint()) or not self._t_sortie.isActive()):
+            self._t_sortie.start()                               # vide de la barre : comme dehors, sauf en allant au panneau
         super().mouseMoveEvent(e)
 
     def enterEvent(self, e):
@@ -508,35 +579,30 @@ class Nav(Verre):
         super().enterEvent(e)
 
     def leaveEvent(self, e):
-        self._filet.desarmer()
         self._t_survol.stop()
         self._t_sortie.start()
         super().leaveEvent(e)
 
     def maj_tons(self):
-        """Un menu replié montre le point de sa page la plus grave ; déroulé, chaque page montre le sien."""
+        """Une entrée montre le point de sa page la plus grave ; dans le panneau, chaque page montre le sien."""
         for g, el in self.groupes.items():
             tons = [self.elements[c].ton for c in self.pages_de[g] if self.elements[c].ton in GRAVITE_TON]
-            el.set_ton(min(tons, key=GRAVITE_TON.get) if tons and g not in self.ouverts else None)
+            el.set_ton(min(tons, key=GRAVITE_TON.get) if tons else None)
 
     # -------------------------------------------------------------- page choisie et pilule
     def choisir(self, cle, animer=True):
         change = cle != self.courant
         self.courant = cle
-        if change:
-            g = self.groupe_de.get(cle)
-            self.repos = g
-            el = self.elements[cle]
-            self._fixer(el if isinstance(el, ElementNav) and el.underMouse() and animer else None)
-            self._ouvrir({g} if g else (), animer)
+        if self._au_clavier and cle in self.groupe_de and self.elements[cle].hasFocus():
+            self.groupes[self.groupe_de[cle]].setFocus(Qt.FocusReason.TabFocusReason)      # sa page va se cacher
+        self.ouvrir(None, animer)
         self._viser_pilule(animer)
         if change:
             self.choisi.emit(cle)
 
     def _porteur(self):
-        """La page affichée, ou l'en-tête de son menu s'il est replié."""
-        g = self.groupe_de.get(self.courant)
-        return self.groupes[g] if g and g not in self.ouverts else self.elements[self.courant]
+        """L'entrée de la page affichée : celle de son menu, ou elle-même."""
+        return self.groupes.get(self.groupe_de.get(self.courant)) or self.elements[self.courant]
 
     def _viser_pilule(self, animer=True):
         if self.courant is None:
@@ -545,7 +611,7 @@ class Nav(Verre):
         meme = el is self._ancre
         self._ancre = el
         for x in (*self.elements.values(), *self.groupes.values()):
-            x.setChecked(x is el)
+            x.setChecked(x is el or x is self.elements[self.courant])
         if self._pilule is None or not animer or not self.isVisible():
             stopper(self._anim)   # J9 C3 : une glissade en cours ne doit pas ramener la pilule ailleurs
             self._anim = None
@@ -562,7 +628,6 @@ class Nav(Verre):
         self._poser_pilule()
 
     def _poser_pilule(self):
-        """Pilule sur son élément, même pendant qu'un menu se déroule (l'élément bouge, elle le suit)."""
         if self._ancre is None:
             return
         b, a, k = QRectF(self._ancre.geometry()), self._depart, self._k
@@ -582,7 +647,15 @@ class Nav(Verre):
 
     def showEvent(self, e):
         super().showEvent(e)
+        if self.panneau.parentWidget() is not self.window():
+            self.panneau.setParent(self.window())                # par-dessus la page, pas enfermé dans la barre
+            self.panneau.hide()
         self._tout_replacer()
+
+    def hideEvent(self, e):
+        if getattr(self, "_r_ouv", None) is not None:
+            self.ouvrir(None, animer=False)
+        super().hideEvent(e)
 
     def paintEvent(self, e):
         super().paintEvent(e)
@@ -591,37 +664,10 @@ class Nav(Verre):
         t = theme.courant()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        for g, x in self._r_ouv.items():                 # fil lumineux qui relie un menu à ses pages
-            o = max(0.0, min(1.0, x.valeur))
-            if o > .02:
-                a, z = self.groupes[g].geometry(), self.elements[self.pages_de[g][-1]].geometry()
-                haut, bas = a.bottom() + 1.0, z.center().y() + 6.0
-                if haut > e.rect().bottom() + 2 or bas < e.rect().top() - 2:
-                    continue                             # seule une autre entrée est à redessiner
-                f = QLinearGradient(0, haut, 0, max(haut + 1, bas))
-                f.setColorAt(0, alpha(t["bleu_vif"], .55 * o))
-                f.setColorAt(1, alpha(t["bleu_vif"], .08 * o))
-                p.setPen(QPen(QBrush(f), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                p.drawLine(QPointF(a.x() + 25.5, haut), QPointF(a.x() + 25.5, max(haut, bas)))
         r = self._pilule
         if not r.adjusted(-20, -20, 20, 20).intersects(QRectF(e.rect())):
             return
-        if self._ancre is not None and getattr(self._ancre, "apparition", 1.0) < 1 and self._k == 1.0:
-            p.setOpacity(max(0.0, min(1.0, self._ancre.apparition)))
-        for i in range(5):
-            k = (i + 1) / 5
-            rr = r.adjusted(-3 * k, 3 + 2 * k, 3 * k, 4 + 6 * k)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(alpha(t["bleu_vif"], .13 * (1 - k)))
-            p.drawRoundedRect(rr, rr.height() / 2, rr.height() / 2)
-        g = QLinearGradient(r.topLeft(), r.bottomRight())
-        g.setColorAt(0, t["degrade"])                   # lot 3 : début du dégradé selon la palette
-        g.setColorAt(.5, t["bleu_vif"])
-        g.setColorAt(1, t["violet"])
-        p.setBrush(QBrush(g))
-        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        p.setPen(QPen(QColor(255, 255, 255, 120), 1))
-        p.drawLine(QPointF(r.left() + r.height() / 2, r.top() + .8), QPointF(r.right() - r.height() / 2, r.top() + .8))
+        dessiner_pilule(p, r)
         p.end()
 
 
