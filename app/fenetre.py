@@ -742,7 +742,7 @@ class BandeauHorsLigne(Verre):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(12)
         from .pages import Icone
-        self.ic = Icone("wifi_off", 36, ton="panne")
+        self.ic = Icone("tailscale_off", 36, ton="panne")
         h.addWidget(self.ic)
         v = QVBoxLayout()
         v.setSpacing(0)
