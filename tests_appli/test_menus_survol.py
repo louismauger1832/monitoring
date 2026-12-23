@@ -170,6 +170,69 @@ def test_quitter_referme(barre, depuis_panneau):
     assert nav.ouvert is None and attendre(lambda: not nav.panneau.isVisible(), 3)
 
 
+def test_fermer_aussi_vite_que_changer(barre):
+    """1.9 (Louis) : « les menus restent ouverts un peu trop longtemps quand je mets le curseur en dehors »."""
+    import time
+    nav = barre.nav
+
+    def duree(geste, fait):
+        ms = []
+        for _ in range(3):
+            barre.sur(nav.groupes["g_serveur"])
+            pause(400)
+            barre.sur(nav.elements["tailscale"] if geste == barre.dehors else nav.groupes["g_serveur"])
+            pause(300)
+            t = time.perf_counter()
+            geste()
+            assert attendre(fait, 2)
+            ms.append((time.perf_counter() - t) * 1000)
+        return sorted(ms)[0]
+    changer = duree(lambda: barre.sur(nav.groupes["g_activite"]), lambda: nav.ouvert == "g_activite")
+    fermer = duree(barre.dehors, lambda: nav.ouvert is None)
+    assert fermer <= changer + 60, (fermer, changer)
+
+
+@pytest.mark.parametrize("cote", ["droite", "bas"])
+def test_ombre_autour_du_panneau_compte_comme_dehors(barre, cote):
+    nav, pan = barre.nav, barre.nav.panneau
+    barre.sur(nav.groupes["g_serveur"])
+    pause(400)
+    barre.sur(nav.elements["tailscale"])
+    pause(300)
+    c = pan.carte().toRect()
+    p = QPoint(c.right() + 8, c.center().y()) if cote == "droite" else QPoint(c.center().x(), c.bottom() + 8)
+    assert pan.rect().contains(p)
+    barre.en(pan.mapTo(barre.fen, p))                           # posée là, sans bouger
+    assert attendre(lambda: nav.ouvert is None, .4)
+
+
+def test_vide_sous_outils_gel_puis_arret(barre):
+    """En biais dans le vide sous « Outils » : un gel de l'appli ne ferme pas, un arrêt de la souris ferme."""
+    import time
+    nav = barre.nav
+    for gel in (True, False):
+        barre.dehors()
+        pause(500)
+        barre.sur(nav.groupes["g_outils"])
+        pause(400)
+        a, but, vide = QPoint(barre.p), barre.centre(nav.elements["admin"]), False
+        for i in range(1, 41):
+            barre.en(a + (but - a) * i / 40)
+            if nav.zone.geometry().top() + 5 * (nav.H_ENTREE + nav.ECART) + 8 < nav.mapFrom(barre.fen, barre.p).y() \
+                    and not vide and not nav.panneau.geometry().contains(barre.p):
+                vide = True
+                if not gel:
+                    break
+                time.sleep(.3)
+            pause(12)
+        assert vide
+        if gel:
+            pause(300)
+            assert nav.ouvert == "g_outils"
+        else:
+            assert attendre(lambda: nav.ouvert is None, .5)
+
+
 def test_clic_garde_ouvert_puis_se_ferme(barre):
     nav, f = barre.nav, barre.fen
     tete = nav.groupes["g_serveur"]

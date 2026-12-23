@@ -266,6 +266,10 @@ class PanneauMenu(QWidget):
     def carte(self):
         return QRectF(self.rect()).adjusted(self.GAUCHE, self.BORD, -self.BORD, -self.BORD)
 
+    def touche(self, p):
+        """`p` est sur la carte ou dans le passage entre l'entrée et elle (l'ombre autour ne compte pas)."""
+        return self.carte().adjusted(-self.GAUCHE, 0, 0, 0).contains(p)
+
     def remplir(self, pages):
         for el in self.pages:
             if el not in pages:
@@ -326,7 +330,7 @@ class Nav(Verre):
        ferme au 2e clic, au clic ailleurs, avec Échap ou quand une page est choisie."""
     choisi = Signal(str)
     DELAI_SURVOL_MS = 110
-    DELAI_SORTIE_MS = 320
+    DELAI_SORTIE_MS = DELAI_SURVOL_MS      # 1.9 (Louis) : fermer va aussi vite que passer d'un menu à l'autre
     DELAI_BIAIS_MS = 140      # tant que la souris avance vers le panneau, l'entrée frôlée attend ; elle s'arrête : ouvert
     H_ENTREE, ECART = 44, 4
 
@@ -409,9 +413,9 @@ class Nav(Verre):
         self._t_survol.timeout.connect(self._survoler)
         self._t_sortie = QTimer(self)
         self._t_sortie.setSingleShot(True)
-        self._t_sortie.timeout.connect(self.refermer)
+        self._t_sortie.timeout.connect(self._sorti)
         self._filet = FiletSurvol(self, self._sortie_ratee)
-        self._t_sortie.setInterval(self.DELAI_SORTIE_MS)
+        self._biais_sortie = False
 
     # -------------------------------------------------------------- menus
     def _placer(self):
@@ -473,6 +477,18 @@ class Nav(Verre):
         if g:
             self._filet.armer()
 
+    def _sortir(self, biais=False):
+        """La souris n'est plus sur une entrée ni dans le panneau : fermeture, sauf si elle y revient."""
+        self._biais_sortie = biais
+        self._t_sortie.start(self.DELAI_BIAIS_MS if biais else self.DELAI_SORTIE_MS)
+
+    def _sorti(self):
+        if self._biais_sortie:                         # l'appli a pu se figer : les mouvements en attente passent d'abord
+            self._biais_sortie = False
+            self._t_sortie.start(40)
+        else:
+            self.refermer()
+
     def refermer(self):
         """Souris sortie de la barre et du panneau."""
         self._vise = None                              # sortie ratée par Qt : au retour, le menu se rouvre
@@ -486,7 +502,7 @@ class Nav(Verre):
         if self.panneau.isVisible() and curseur_dans(self.panneau)[0]:
             self._filet.armer()
         else:
-            self._t_sortie.start()
+            self._sortir()
 
     def _clic_groupe(self, g):
         self._viser_pilule()                           # Qt vient d'inverser l'état coché du bouton
@@ -541,13 +557,17 @@ class Nav(Verre):
             return False
         dans_panneau = obj is self.panneau or isinstance(obj, ElementNav) and obj.genre == "enfant"
         if dans_panneau:
-            if t in (QEvent.Type.Enter, QEvent.Type.MouseMove):
+            if t in (QEvent.Type.Enter, QEvent.Type.MouseMove) and obj is self.panneau \
+                    and not self.panneau.touche(ev.position()):
+                if not self._t_sortie.isActive():
+                    self._sortir()                     # dans l'ombre autour de la carte : la souris est dehors
+            elif t in (QEvent.Type.Enter, QEvent.Type.MouseMove):
                 self._t_sortie.stop()
                 self._t_survol.stop()
                 self._vise = None
                 self._trace.clear()
             elif t == QEvent.Type.Leave and obj is self.panneau:
-                self._t_sortie.start()
+                self._sortir()
         elif isinstance(obj, ElementNav):
             if t in (QEvent.Type.Enter, QEvent.Type.MouseMove):
                 biais = self._vers_panneau(ev.globalPosition().toPoint())
@@ -562,7 +582,7 @@ class Nav(Verre):
             elif t == QEvent.Type.Leave:
                 self._vise = None
                 self._t_survol.stop()
-                self._t_sortie.start()
+                self._sortir()
         return False
 
     def mouseMoveEvent(self, e):
@@ -570,8 +590,11 @@ class Nav(Verre):
         z, y = self.zone.geometry(), e.position().y()
         if z.top() <= y <= z.top() + len(GROUPES) * (self.H_ENTREE + self.ECART) and e.position().x() >= z.left():
             self._t_sortie.stop()
-        elif self.ouvert and (self._vers_panneau(e.globalPosition().toPoint()) or not self._t_sortie.isActive()):
-            self._t_sortie.start()                               # vide de la barre : comme dehors, sauf en allant au panneau
+        elif self.ouvert:                                        # vide de la barre : comme dehors…
+            if self._vers_panneau(e.globalPosition().toPoint()):
+                self._sortir(biais=True)                         # … sauf en allant au panneau
+            elif not self._t_sortie.isActive():
+                self._sortir()
         super().mouseMoveEvent(e)
 
     def enterEvent(self, e):
@@ -580,7 +603,7 @@ class Nav(Verre):
 
     def leaveEvent(self, e):
         self._t_survol.stop()
-        self._t_sortie.start()
+        self._sortir()
         super().leaveEvent(e)
 
     def maj_tons(self):
