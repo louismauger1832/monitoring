@@ -148,7 +148,8 @@ def test_hote_inconnu_confirmation_puis_mot_de_passe(monde):
     ct.e_mdp.setText(faux_ssh.MDP_ESSAI)
     ct.i_retenir.setChecked(True)
     QTest.mouseClick(ct.b_mdp, Qt.MouseButton.LeftButton)
-    assert attendre(lambda: p.session.connecte), ct.l_etat.text()
+    # `connecte` passe à vrai dans le fil ssh, un peu avant que le signal n'arrive à l'écran : on attend l'écran
+    assert attendre(lambda: p.session.connecte and "Connecté" in ct.l_etat.text()), ct.l_etat.text()
     assert monde["kr_ssh"].d == {("Monitoring-ssh", "louis@127.0.0.1"): faux_ssh.MDP_ESSAI}
     assert "Connecté" in ct.l_etat.text() and not ct.b_cnx.isEnabled() and ct.b_decnx.isEnabled()
     term = ct.terminal

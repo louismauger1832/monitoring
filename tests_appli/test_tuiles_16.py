@@ -215,3 +215,44 @@ def test_vue_d_ensemble_jamais_plus_large_que_la_fenetre(fen):
         vus.add((p.w_puces.isVisible(), p.p_conso.isVisible()))
     assert (True, True) in vus and (False, False) in vus
     fen.resize(1440, 900)
+
+
+@pytest.mark.parametrize("cle,taille", [("systeme", (1440, 900)), ("serveur", (1100, 700)), ("sites", (1100, 700)),
+                                        ("parametres", (960, 640))])
+def test_double_clic_en_boucle_rien_ne_disparait(fen, cle, taille):
+    """1.7 (Louis, 23/12/2026). Lit les pixels vraiment affichés à chaque image, pas un redessin."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    fen.resize(*taille)
+    fen.aller(cle)
+    attendre(lambda: False, 1.0)
+    p = fen.pages[cle]
+    ecran = fen.windowHandle().screen()
+    t = _tuiles(p)[0]
+    o = t.mapTo(fen, QPoint(0, 0))
+
+    def clairs():
+        im = ecran.grabWindow(fen.winId()).toImage()
+        n = 0
+        for y in range(max(100, o.y()), o.y() + t.height(), 3):
+            for x in range(o.x(), o.x() + t.width(), 3):
+                v = im.pixel(x, y)
+                n += (v >> 16 & 255) + (v >> 8 & 255) + (v & 255) > 420
+        return n
+    ref, mini, barres = clairs(), 10 ** 6, set()
+    assert ref > 10
+    for k in range(10):
+        for dbl in (False, True):
+            (QTest.mouseDClick if dbl else QTest.mouseClick)(t, Qt.MouseButton.LeftButton)
+            fin = time.time() + (.07, .14, .03)[k % 3]
+            while time.time() < fin:
+                QApplication.processEvents()
+                barres.add(p.verticalScrollBar().maximum() > 0)
+                if p.verticalScrollBar().value() == 0 and p.calque.s < 1:      # tuile à sa place : comparable
+                    mini = min(mini, clairs())
+                assert p.calque.genre is None or p.calque.image is not None
+    assert mini > ref * .6, (mini, ref)
+    assert attendre(lambda: not p.calque.isVisible(), 3) and p.contenu.updatesEnabled()
+    if cle == "systeme":
+        assert barres == {True, False}                      # le cas du défaut est bien passé
+    fen.resize(1440, 900)

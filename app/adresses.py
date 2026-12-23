@@ -28,5 +28,10 @@ def relais_json(conf=None):
     return "\\\\" + hote(conf) + r"\Projet\tension_servs\distant\relais.json"
 
 
+def jeton_devis(conf=None):
+    """Fichier du jeton du site de devis, sur le partage (lu seulement au clic : acces_devis.py)."""
+    return "\\\\" + hote(conf) + r"\Projet\devis_serv\donnees\token.txt"
+
+
 def tableau(conf=None):
     return f"http://{hote(conf)}:8489/"

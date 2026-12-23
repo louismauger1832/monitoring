@@ -14,7 +14,7 @@ import os
 import shutil
 import subprocess
 
-from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (QGraphicsOpacityEffect, QHBoxLayout, QLineEdit, QSizePolicy, QVBoxLayout,
                                QWidget)
@@ -66,6 +66,44 @@ def mime_secret(valeur):
     m.setData('application/x-qt-windows-mime;value="CanIncludeInClipboardHistory"', zero)
     m.setData('application/x-qt-windows-mime;value="CanUploadToCloudClipboard"', zero)
     return m
+
+
+class _Copie(QObject):
+    """1.7 : un secret à la fois dans le presse-papiers, vidé après un délai OU quand l'appli quitte (« Quitter »,
+    « Mettre à jour ») ; une nouvelle copie relance le délai. Ce que Louis a copié entre-temps n'est jamais effacé."""
+
+    def __init__(self):
+        super().__init__(QCoreApplication.instance())
+        self.valeur = self.apres = None
+        self.t = QTimer(self)
+        self.t.setSingleShot(True)
+        self.t.timeout.connect(self.effacer)
+        QCoreApplication.instance().aboutToQuit.connect(self.effacer)
+
+    def copier(self, valeur, ms, apres=None):
+        QGuiApplication.clipboard().setMimeData(mime_secret(valeur))
+        self.valeur, self.apres = valeur, apres
+        self.t.start(ms)
+
+    def effacer(self):
+        self.t.stop()
+        v, apres, self.valeur, self.apres = self.valeur, self.apres, None, None
+        presse = QGuiApplication.clipboard()
+        vide = v is not None and presse.text() == v
+        if vide:
+            presse.clear()
+        if v is not None and apres is not None:
+            apres(vide)
+
+
+_copie = None
+
+
+def copier_secret(valeur, ms, apres=None):
+    global _copie
+    if _copie is None:
+        _copie = _Copie()
+    _copie.copier(valeur, ms, apres)
 
 
 # ---------------------------------------------------------------------------------------------- coffre
@@ -243,13 +281,7 @@ class LigneJeton(QWidget):
         valeur = self.coffre.lire_valeur(self.ident)
         if not valeur:
             return
-        presse = QGuiApplication.clipboard()
-        presse.setMimeData(mime_secret(valeur))
-
-        def effacer(v=valeur):
-            if presse.text() == v:             # Louis a peut-être copié autre chose depuis : on n'y touche pas
-                presse.clear()
-        QTimer.singleShot(PRESSE_PAPIERS_MS, effacer)
+        copier_secret(valeur, PRESSE_PAPIERS_MS)
         self.message.emit(f"« {self.coffre.libelle(self.ident)} » copié : presse-papiers vidé dans "
                           f"{PRESSE_PAPIERS_MS // 1000} s.", "info")
 

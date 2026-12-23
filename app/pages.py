@@ -1228,6 +1228,8 @@ class PageServeur(Page):
                 vm.addWidget(Separateur())
             vm.addWidget(k)
         rendre_repliable(self.c_ssh, "Serveur ssh", "terminal")
+        from .acces_devis import CarteAccesDevis          # 1.7 : adresse https et jeton du site de devis
+        self.c_acces = CarteAccesDevis()
         rendre_repliable(self.c_machine, "Machine", "linux")
         # ressources
         self.c_res = Verre(padding=(20, 18, 20, 12), survol=False)
@@ -1276,7 +1278,7 @@ class PageServeur(Page):
         self.c_sauv2.volet.montrer(False)
         self.grille = Mosaique()
         self.grille.ajouter(self.c_machine, self.c_res, self.c_gourmands, self.c_reseau, self.c_ctrl, self.c_sauv,
-                            self.c_sauv2, self.c_ssh)
+                            self.c_sauv2, self.c_ssh, self.c_acces)
         self.colonne.addWidget(self.grille)
         self.colonne.addStretch(1)
 
@@ -1388,6 +1390,7 @@ class PageServeur(Page):
             f"disque {round(fr_disque * 100)} %" if fr_disque is not None else "") if x),
             "attention" if plein else None, f"{round(charge / coeurs * 100)} %" if charge is not None else "—")
         self.c_res.volet.signaler(plein)
+        self.c_acces.set(etat["sites"])
         # contrôles
         ctrl = etat.get("controles") or []
         if list(self._ctrl) != [c["id"] for c in ctrl]:

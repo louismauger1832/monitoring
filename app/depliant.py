@@ -577,14 +577,7 @@ class CalquePage(QWidget):
         y0, y1 = max(0, int(y0)), min(c.height(), int(y1) + 1)
         if y1 <= y0 or c.width() * (y1 - y0) * d * d > PIXELS_MAX:
             return False
-        vp = self.page.viewport()
-        from .anim import _dessiner_fond_sous
-        self.fond = QPixmap(round(vp.width() * d), round(vp.height() * d))
-        self.fond.setDevicePixelRatio(d)
-        p = QPainter(self.fond)
-        _dessiner_fond_sous(p, vp)
-        p.end()
-        self.fond.setDevicePixelRatio(1.0)
+        self._faire_fond()
         im = QPixmap(round(c.width() * d), round((y1 - y0) * d))
         im.setDevicePixelRatio(d)
         im.fill(Qt.GlobalColor.transparent)
@@ -595,8 +588,21 @@ class CalquePage(QWidget):
         self.image, self.haut_image = im, y0
         return True
 
+    def _faire_fond(self):
+        vp, d = self.page.viewport(), self.d
+        from .anim import _dessiner_fond_sous
+        self.fond = QPixmap(round(vp.width() * d), round(vp.height() * d))
+        self.fond.setDevicePixelRatio(d)
+        p = QPainter(self.fond)
+        _dessiner_fond_sous(p, vp)
+        p.end()
+        self.fond.setDevicePixelRatio(1.0)
+
     def _montrer(self):
-        self.setGeometry(self.page.viewport().rect())
+        vp = self.page.viewport()
+        if self.fond is None or self.fond.width() != round(vp.width() * self.d):
+            self._faire_fond()                # la barre de défilement vient d'apparaître ou de disparaître
+        self.setGeometry(vp.rect())
         self.page.contenu.setUpdatesEnabled(False)
         self.show()
         self.raise_()
@@ -642,6 +648,12 @@ class CalquePage(QWidget):
                 ok = self._preparer(min(s, s1), max(s, s1) + vh + self.H)
         finally:
             self._pose = False
+        if demi_tour and self.image is None:  # mouvement arrêté entre-temps : la page est déjà à sa forme finale
+            self.terminer()
+            volet.entete.sans_chevron = False
+            self.hide()
+            c.setUpdatesEnabled(True)
+            return True
         if not demi_tour and (not ok or self.H <= 0):
             volet.entete.sans_chevron = False
             self.image = self.fond = None
@@ -705,7 +717,9 @@ class CalquePage(QWidget):
             self.terminer()
 
     def eventFilter(self, obj, ev):
-        if self.en_cours and ev.type() in (QEvent.Type.Resize, QEvent.Type.Hide):
+        # 1.7 (Louis : « double clic en boucle sur une bulle, tout disparaît ») : pendant `basculer`, la barre de
+        # défilement qui apparaît ou disparaît change la largeur ; s'arrêter là jetait l'image d'un volet qui repart.
+        if self.en_cours and (ev.type() == QEvent.Type.Hide or ev.type() == QEvent.Type.Resize and not self._pose):
             self.terminer()
         return False
 
