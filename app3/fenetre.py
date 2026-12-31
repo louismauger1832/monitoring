@@ -360,6 +360,8 @@ def main():
     app.setApplicationName("Monitoring")
     conf = reglages.lire()
     theme.appliquer(app, conf["theme"])
+    from . import demarrage
+    demarrage.retirer_herite(demarrage.registre_par_defaut(), reglages.brut(), reglages.ecrire)   # choix du 26/12
     f = Fenetre(conf)
     ecran = app.primaryScreen().availableGeometry() if app.primaryScreen() else None
     largeur, hauteur = 1366, 768
@@ -369,10 +371,10 @@ def main():
     icone = Path(__file__).resolve().parent / "monitoring.png"       # J7 : icône de la fenêtre et de la barre des tâches
     if icone.is_file():
         app.setWindowIcon(QIcon(str(icone)))
-    if "--cache" in sys.argv[1:]:                  # J7 : démarrage avec Windows réglé par la 2.0 (clé Run « --cache ») :
-        f.showMinimized()                          # la 3.0 n'a pas d'icône près de l'horloge, elle démarre réduite
-    else:
-        f.show()
+    # J7 : démarrage avec Windows (clé Run « --cache ») : la 3.0 n'a pas d'icône près de l'horloge, elle démarre réduite.
+    # Apparition sans grisaillement (bloc-notes 31/12) : app3/apparition.py, seul endroit qui montre la fenêtre.
+    from . import apparition
+    apparition.montrer(f, reduite="--cache" in sys.argv[1:])
     f.demarrer_connexion()
     code = app.exec()
     f.arreter_connexion()

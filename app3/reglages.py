@@ -38,6 +38,11 @@ def _brut() -> dict:
         return {}
 
 
+def brut() -> dict:
+    """config.json tel quel (clés de la 2.0 comprises) ; jamais affiché (il contient le jeton)."""
+    return _brut()
+
+
 def lire() -> dict:
     """{"relais", "jeton", "theme"} ; un fichier absent ou illisible donne les valeurs par défaut."""
     b = _brut()

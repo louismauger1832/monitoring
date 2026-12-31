@@ -68,3 +68,24 @@ def regler(reg, oui, exe=None):
     except OSError:
         return None
     return actif(reg)
+
+
+CLE_CHOIX = "v3_demarrage_herite_retire"   # config.json : le retrait ci-dessous est fait (une seule fois par PC)
+
+
+def retirer_herite(reg, conf_brute, ecrire):
+    """Choix de Louis (tableau, 26/12/2026 : « garder le démarrage automatique avec Windows ? » → NON) : au PREMIER
+    lancement d'une 3.x sur ce PC, la clé Run posée par la 2.0 est retirée ; ensuite plus jamais (la case de Réglages
+    › Apparence la remet si Louis le veut, et ce choix-là est respecté).
+    `conf_brute` : config.json tel quel ; `ecrire(**cles)` : reglages.ecrire. Rend l'état après coup (True / False /
+    None si indisponible). Registre indisponible (essais, .pyw) : rien n'est marqué, le retrait se fera dans le .exe."""
+    if conf_brute.get(CLE_CHOIX) is True or reg is None:
+        return actif(reg)
+    etat = regler(reg, False)
+    if etat is False:
+        try:
+            ecrire(**{CLE_CHOIX: True})
+        except OSError:                  # config.json non écrivable : l'appli démarre quand même, marque au prochain coup
+            pass
+    return etat
+

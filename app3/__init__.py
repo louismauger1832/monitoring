@@ -4,8 +4,8 @@ VERSION : numéro seul, au format « x.y » quand il est publié (exigé par pub
 Claude le monte en dernier. ETIQUETTE : mot affiché après le numéro (titre de la fenêtre, Réglages), jamais dans le
 numéro ; « bêta » pour la 3.0, vide pour la finale (3.1).
 """
-VERSION = "3.0"
-ETIQUETTE = "bêta"
+VERSION = "3.1"
+ETIQUETTE = ""
 
 
 def numero(version=None):

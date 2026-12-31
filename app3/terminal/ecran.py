@@ -134,6 +134,61 @@ if pyte is not None:
         """pyte.ByteStream + CSI s / CSI u (sauver / remettre le curseur, comme xterm) et CSI S / CSI T (défiler) :
         sans eux, un programme qui écrit ailleurs puis revient laisse la suite au mauvais endroit."""
         csi = dict(pyte.ByteStream.csi, s="sauver_curseur", u="remettre_curseur", S="scroll_up", T="scroll_down")
+
+        # Règle : une séquence que l'écran ne comprend pas n'a AUCUN effet (ni réponse, ni dessin, ni curseur).
+        # pyte 0.8 saute le préfixe d'une séquence CSI « < = > » et l'exécute comme la commande sans préfixe :
+        # ESC[>c (identité secondaire, demandée par tmux) recevait la réponse de ESC[c, que tmux tapait alors dans le
+        # shell (« ^[[?6c … 6c ») ; ESC[>4;1m (vim, claude) aurait mis souligné + gras, ESC[>1u déplacé le curseur.
+        # Ces séquences sont donc retirées ENTIÈRES avant pyte, même coupées entre deux morceaux (état gardé).
+        PREFIXES_IGNORES = b"<=>"
+
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self._attente = b""     # « ESC » ou « ESC [ » gardés tant qu'on ne sait pas si la séquence est ignorée
+            self._ignore = False    # dans une séquence ignorée : tout est jeté jusqu'à l'octet final (0x40 à 0x7E)
+
+        def feed(self, data):
+            """Saute d'un ESC au suivant (bytes.find, en C) : le texte entre deux séquences passe sans être examiné."""
+            sortie = []
+            i, n = 0, len(data)
+            att = self._attente
+            while i < n:
+                if self._ignore:                        # jeter jusqu'à l'octet final (0x40 à 0x7E) ou un nouvel ESC
+                    o = data[i]
+                    i += 1
+                    if o == 0x1B:
+                        self._ignore, att = False, b"\x1b"
+                    elif 0x40 <= o <= 0x7E:
+                        self._ignore = False
+                    continue
+                if att:                                 # « ESC » ou « ESC [ » gardé du morceau précédent
+                    o = data[i]
+                    if att == b"\x1b":
+                        if o == 0x5B:
+                            att = b"\x1b["
+                            i += 1
+                            continue
+                        sortie.append(att)
+                        att = b""
+                        continue                        # cet octet est relu normalement
+                    att = b""                           # att == ESC [
+                    if o in self.PREFIXES_IGNORES:
+                        self._ignore = True
+                        i += 1
+                        continue
+                    sortie.append(b"\x1b[")
+                    continue
+                j = data.find(b"\x1b", i)
+                if j < 0:
+                    sortie.append(data[i:])
+                    break
+                if j > i:
+                    sortie.append(data[i:j])
+                att = b"\x1b"
+                i = j + 1
+            self._attente = att
+            if sortie:
+                super().feed(b"".join(sortie))
 else:   # pragma: no cover
     Ecran = Flux = None
 
