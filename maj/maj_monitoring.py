@@ -11,6 +11,9 @@ Lot O (07/12/2026) : MiseAJour.exe --construire (bouton « Mettre à jour » de 
 récent que la version construite) : construction locale puis installation dans la même fenêtre (construction.py) ;
 bouton « Voir le journal » en cas d'échec ; Fermer après un échec d'installation relance l'ancienne version. Sans
 --construire : installation seule, comme avant (appelé ainsi par les appli 0.9.2 à 0.9.6).
+J7 (31/12/2026) : MiseAJour.exe --revenir 2 (bouton « Revenir à la 2.0 » de la 3.0, ou « Revenir a la 2.0.cmd ») :
+installation habituelle dont la source est la 2.0 gardée dans anciennes (app3/retour.py) ; la 3.0 y est rangée à son
+tour. Aucune 2.0 gardée : refus affiché avant de fermer quoi que ce soit.
 """
 import argparse
 import os
@@ -23,6 +26,8 @@ from tkinter import ttk
 ICI = os.path.dirname(os.path.abspath(__file__))
 if ICI not in sys.path:
     sys.path.insert(0, ICI)
+if os.path.dirname(ICI) not in sys.path:            # J7 : app3/retour.py (recherche de la 2.0 gardée), sans Qt
+    sys.path.append(os.path.dirname(ICI))
 
 import construction  # noqa: E402
 import logique  # noqa: E402
@@ -311,6 +316,8 @@ def arguments(argv=None):
     p.add_argument("--construire", action="store_true",
                    help="lot O : construire d'abord si le code du partage est plus récent")
     p.add_argument("--racine", default=None, help="dossier monitoring du partage (essais)")
+    p.add_argument("--revenir", type=int, default=None, metavar="MAJEUR",
+                   help="J7 : réinstaller la version gardée de ce numéro majeur (2 : la 2.0) depuis anciennes")
     return p.parse_args(argv)
 
 
@@ -320,13 +327,15 @@ def preparer(a):
     exe_dir = os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else None
     source = a.source or logique.source_par_defaut(exe_dir)
     cible = a.cible or ch["cible"]
+    if a.revenir is not None:                                   # J7 : retour à la 2.0 (depuis la 3.0 ou le .cmd)
+        return preparer_retour(a, ch, cible)
     if a.construire:                                            # lot O : construction puis installation
         travail = construction.Enchainement(a.racine or construction.RACINE_PARTAGE, cible,
                                             a.anciennes or ch["anciennes"], pid=a.pid,
                                             journal=logique.Journal(a.journal or ch["journal"]))
         actuelle = a.actuelle or logique.lire_version(cible)
         nouvelle = a.nouvelle or construction.lire_version_code(
-            os.path.join(travail.travail_dir, "app", "__init__.py")) or logique.lire_version(travail.source_partage)
+            construction.fichier_version_code(travail.travail_dir)) or logique.lire_version(travail.source_partage)
         return travail, actuelle, nouvelle
     travail = logique.MiseAJour(source, cible, a.anciennes or ch["anciennes"], pid=a.pid,
                                 journal=logique.Journal(a.journal or ch["journal"]),
@@ -334,6 +343,28 @@ def preparer(a):
     actuelle = a.actuelle or logique.lire_version(cible)
     nouvelle = a.nouvelle or logique.lire_version(source)
     return travail, actuelle, nouvelle
+
+
+def preparer_retour(a, ch, cible):
+    """J7 : source = la version gardée dans anciennes (app3/retour.py, la même recherche que la 3.0). Rien à revenir
+    → logique.Refus : l'erreur est dite AVANT toute fermeture (Monitoring reste ouvert, rien n'est touché)."""
+    from app3 import retour
+    anciennes = a.anciennes or ch["anciennes"]
+    journal = logique.Journal(a.journal or ch["journal"])
+    actuelle = a.actuelle or logique.lire_version(cible)
+    voulue = f"{a.revenir}.x"
+    if retour.deja_en(a.revenir, cible):
+        return (logique.Refus(f"Déjà en {logique.lire_version(cible)}",
+                              f"La version installée ({cible}) est déjà une {voulue} : rien à faire.", journal),
+                actuelle, voulue)
+    trouvee = retour.trouver(anciennes, a.revenir)
+    if trouvee is None:
+        return (logique.Refus(f"Aucune {voulue} gardée sur ce PC",
+                              f"Rien dans {anciennes} : rien n'a été changé, Monitoring reste tel quel. Réinstaller "
+                              "la 2.0 depuis la page des versions de GitHub (Monitoring-2.0.zip).", journal),
+                actuelle, voulue)
+    travail = logique.MiseAJour(trouvee["chemin"], cible, anciennes, pid=a.pid, journal=journal)
+    return travail, actuelle, trouvee["version"]
 
 
 def principal(argv=None):

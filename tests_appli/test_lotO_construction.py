@@ -673,7 +673,9 @@ def test_c3a_code_change_pendant_la_construction(capsys, monkeypatch):
             CE.verifier_meme_version(debut, copie)
         assert ex.value.code == CE.CODE_CODE_CHANGE
     assert "le code a changé pendant la construction" in capsys.readouterr().out
-    assert CE.lire_version(str(ICI)) == C.lire_version_code(str(ICI / "app" / "__init__.py"))
+    # J7 (31/12/2026) : construire_exe.py construit app3 ; construction.py lit la version au même endroit
+    assert CE.lire_version(str(ICI)) == C.lire_version_code(C.fichier_version_code(str(ICI)))
+    assert C.fichier_version_code(str(ICI)).endswith(os.path.join("app3", "__init__.py"))
     # principal() : témoin vérifié AVANT le verrou, comparaison après la copie des sources, version.txt = copie
     texte = (ICI / "construire_exe.py").read_text(encoding="utf-8")
     assert texte.index("verifier_non_bloquee()\n    jalon(\"verrou\")") < texte.index("prendre_verrou()\n    try:")

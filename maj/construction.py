@@ -60,6 +60,15 @@ def plus_recente(a, b):
     return bool(na) and (not nb or na > nb)
 
 
+def fichier_version_code(travail_dir):
+    """J7 : construire_exe.py construit app3 (3.0) s'il existe, sinon app (2.x) : la version du code est lue là."""
+    for nom in ("app3", "app"):
+        p = os.path.join(travail_dir, nom, "__init__.py")
+        if os.path.isfile(p):
+            return p
+    return os.path.join(travail_dir, "app", "__init__.py")
+
+
 def lire_version_code(chemin_init):
     """VERSION de working\\app\\__init__.py ; None si illisible."""
     try:
@@ -311,7 +320,7 @@ class Enchainement:
     def _lire_versions(self):
         v = {"installee": logique.lire_version(self.cible),
              "construite": logique.lire_version(self.source_partage),
-             "code": lire_version_code(os.path.join(self.travail_dir, "app", "__init__.py"))}
+             "code": lire_version_code(fichier_version_code(self.travail_dir))}
         # correction 3b : témoin posé par Claude pendant qu'il modifie le code → version du code ignorée
         self.bloquee = os.path.exists(os.path.join(self.travail_dir, BLOQUEE))
         self.versions = dict(v)

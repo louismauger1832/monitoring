@@ -5,7 +5,7 @@ Tailscale, ressources, batterie, journaux, incidents, sauvegardes, fichiers Next
 
 Elle lit un relais HTTP installé sur le serveur ; `contrat_api.md` décrit ses routes. Le relais n'est pas dans ce dépôt.
 
-- `app/` : l'appli. `maj/` : la fenêtre de mise à jour (MiseAJour.exe).
+- `app3/` : l'appli 3.0 (celle qui est construite). `app/` : l'ancienne 2.0. `maj/` : la fenêtre de mise à jour (MiseAJour.exe).
 - `tests_appli/` : tests, lancés contre le faux relais de `faux_relais/`.
 - `construire_exe.py` : construction de Monitoring.exe, sous Windows.
 

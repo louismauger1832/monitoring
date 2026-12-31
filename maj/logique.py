@@ -722,6 +722,32 @@ class MiseAJour:
         return True
 
 
+class Refus:
+    """J7 : travail qui ne fait rien d'autre que dire pourquoi (retour impossible) ; même interface que MiseAJour pour
+    la fenêtre (etapes, prochaine, journal, executer, relancer_ancienne). Rien n'est fermé ni déplacé."""
+
+    def __init__(self, titre, detail, journal=None):
+        self.titre, self.detail = titre, detail
+        self.journal = journal or Journal(None)
+        self.prochaine = 0
+        self.interruptible = True
+        self._rapporter = None
+        self.fermeture_demandee = False
+
+    def rapporter(self, *evt):
+        if self._rapporter is not None:
+            self._rapporter(evt)
+
+    def executer(self):
+        self.journal.ecrire(f"refus : {self.titre} — {self.detail}")
+        self.rapporter("etape", 0, "erreur", self.titre)
+        self.rapporter("erreur", self.titre, self.detail)
+        return False
+
+    def relancer_ancienne(self):
+        return False
+
+
 # ---------------------------------------------------------------------------------------------- chemins par défaut
 def chemins_par_defaut():
     local = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))

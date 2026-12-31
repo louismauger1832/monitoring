@@ -5,6 +5,12 @@ environnement à part, %LOCALAPPDATA%\\Monitoring\\construction (comme tension_s
 Étapes : environnement + PySide6, keyring, PyInstaller → copie des sources en local (le partage réseau est lent) →
 PyInstaller en mode dossier (démarrage rapide, pas de décompression à chaque lancement) → résultat copié dans
 final\\executable\\Monitoring (pour l'autre PC) → installation sur CE PC (2_installer.cmd fait le reste).
+J7 (31/12/2026) : construit Monitoring 3.0 depuis app3/ (point d'entrée app3.fenetre.main, icône app3/monitoring.ico,
+polices app3/ui/polices, version de app3/__init__.py) ; la 2.0 (app/) n'est plus construite. Dépendances de app3 :
+PySide6-Essentials (QtCore, QtGui, QtWidgets, QtSvg), keyring, paramiko + pyte (terminal) ; plus de pypdfium2 (pas
+d'aperçu PDF en 3.0). Dans le dossier Monitoring : aussi une copie de MiseAJour.exe et « Revenir a la 2.0.cmd »
+(secours : retour à la 2.0 sans ouvrir la 3.0), posés AVANT version.txt. Options PyInstaller assemblées par
+options_monitoring() / options_maj() (testées sous Linux : tests_appli3/test_empaquetage.py).
 """
 import os
 import shutil
@@ -20,16 +26,15 @@ VENV = os.path.join(LOCAL, "venv")
 PY = os.path.join(VENV, "Scripts", "python.exe")
 SOURCES = os.path.join(LOCAL, "sources")
 SORTIE_LOCALE = os.path.join(LOCAL, "dist")
+APP = "app3"                            # J7 : dossier du code construit (la 3.0)
 PAQUETS = ["PySide6-Essentials", "keyring", "pyinstaller",
-           "paramiko", "pyte",          # v0.7 lot 2 : terminal ssh de la page Admin (tire cryptography, bcrypt, PyNaCl)
-           "pypdfium2"]                 # v0.7 lot 4 : aperçu PDF du cloud (~3 Mo ; QtPdf n'est pas dans Essentials)
-# v0.7 lot 4 : pypdfium2 = code Python + pdfium.dll (paquet pypdfium2_raw) : collect-all embarque la DLL
-OPTIONS_PDF = ["--collect-all", "pypdfium2", "--collect-all", "pypdfium2_raw"]
+           "paramiko", "pyte"]          # terminal ssh (tire cryptography, bcrypt, PyNaCl ; pyte tire wcwidth)
+# J7 : plus de pypdfium2 (aperçu PDF du cloud de la 2.0, absent de la 3.0)
+SECOURS = "Revenir a la 2.0.cmd"        # J7 : working/maj/, posé à côté de Monitoring.exe
 # v0.7 lot 2 : options PyInstaller du terminal ssh (paramiko charge ses algorithmes à la demande ; PyNaCl et wcwidth
 # ont des bibliothèques compilées : collect-all les embarque avec leurs .pyd)
 OPTIONS_SSH = ["--collect-submodules", "paramiko", "--collect-submodules", "pyte", "--collect-all", "nacl",
                "--collect-all", "wcwidth", "--hidden-import", "bcrypt", "--hidden-import", "cryptography"]
-VERIF_PDF = "import pypdfium2, pypdfium2_raw; pypdfium2.PdfDocument.new(); print('pypdfium2 ok (pdfium chargé)')"
 VERIF_SSH = "import paramiko, pyte, nacl.signing, bcrypt, cryptography; print('paramiko', paramiko.__version__, '/ pyte ok')"
 VERIF_TK = "import tkinter, tkinter.ttk; print('tkinter', tkinter.TkVersion)"
 # J10 lot I : second exécutable, MiseAJour.exe (fenêtre tkinter de mise à jour, working/maj/), posé à côté de
@@ -56,10 +61,10 @@ VERIF_OUTILS = "import PySide6, keyring, PyInstaller; print('PySide6', PySide6._
 
 
 def lire_version(chemin):
-    """VERSION de <chemin>/app/__init__.py ; None si illisible."""
+    """VERSION de <chemin>/app3/__init__.py ; None si illisible."""
     import re
     try:
-        with open(os.path.join(chemin, "app", "__init__.py"), encoding="utf-8") as f:
+        with open(os.path.join(chemin, APP, "__init__.py"), encoding="utf-8") as f:
             m = re.search(r'^VERSION\s*=\s*"([^"]+)"', f.read(), re.M)
         return m.group(1) if m else None
     except OSError:
@@ -114,7 +119,7 @@ def paquets(py=None, run=subprocess.run):
     r = run([py, "-m", "pip", "install", "--disable-pip-version-check", "-q", "--upgrade", *PAQUETS])
     ok = True
     if r.returncode != 0:
-        ok = all(run([py, "-c", v]).returncode == 0 for v in (VERIF_OUTILS, VERIF_SSH, VERIF_PDF))
+        ok = all(run([py, "-c", v]).returncode == 0 for v in (VERIF_OUTILS, VERIF_SSH))
     suite, message = suite_pip(r.returncode, venv_neuf, ok)
     if suite == "echec":
         _dire(message)
@@ -122,7 +127,6 @@ def paquets(py=None, run=subprocess.run):
     if message:
         _dire(message)
     run([py, "-c", VERIF_SSH], check=True)        # v0.7 lot 2 : le terminal ssh s'importe bien
-    run([py, "-c", VERIF_PDF], check=True)        # J8 correcteur : l'aperçu PDF s'importe bien
 
 
 def prendre_verrou(chemin=VERROU):
@@ -148,6 +152,77 @@ def prendre_verrou(chemin=VERROU):
     threading.Thread(target=battre, daemon=True, name="verrou").start()
 
 
+def options_monitoring(sources, local):
+    """J7 : arguments PyInstaller de Monitoring.exe (3.0). Testés sous Linux (tests_appli3/test_empaquetage.py) :
+    chaque paquet importé par app3 est couvert, les polices et l'icône vont là où app3 les cherche
+    (Path(__file__).parent : _internal/app3/ui/polices, _internal/app3/monitoring.png)."""
+    app = os.path.join(sources, APP)
+    sep = os.pathsep
+    return ["--noconfirm", "--clean", "--windowed", "--onedir",
+            "--name", "Monitoring", "--icon", os.path.join(app, "monitoring.ico"),
+            "--paths", sources,
+            "--collect-submodules", APP,                   # pages importées par la fenêtre, et retour / mise à jour
+            "--collect-submodules", "keyring", "--hidden-import", "keyring.backends.Windows",
+            *OPTIONS_SSH,
+            "--add-data", os.path.join(app, "monitoring.png") + sep + APP,
+            "--add-data", os.path.join(app, "ui", "polices") + sep + APP + "/ui/polices",
+            "--distpath", os.path.join(local, "dist"), "--workpath", os.path.join(local, "pyinstaller"),
+            "--specpath", os.path.join(local, "pyinstaller"),
+            os.path.join(sources, "lancer_monitoring.py")]
+
+
+def options_maj(sources, local):
+    """Arguments PyInstaller de MiseAJour.exe (tkinter, --onefile) ; J7 : + app3/retour.py (--revenir)."""
+    src = os.path.join(sources, "maj")
+    ico = os.path.join(sources, APP, "monitoring.ico")
+    return ["--noconfirm", "--clean", "--windowed", "--onefile",
+            "--name", "MiseAJour", "--icon", ico,
+            "--paths", src, "--paths", sources, "--hidden-import", APP + ".retour",
+            "--exclude-module", "PySide6",              # app3/__init__ et retour sont sans Qt : jamais embarqué
+            "--add-data", ico + os.pathsep + ".",
+            "--distpath", os.path.join(local, "dist_maj"), "--workpath", os.path.join(local, "pyinstaller_maj"),
+            "--specpath", os.path.join(local, "pyinstaller_maj"),
+            os.path.join(src, "maj_monitoring.py")]
+
+
+IGNORE_SOURCES = ("__pycache__", "*.pyc", "tests", "tmp*", "demo.py")
+
+
+def copier_sources(ici, sources):
+    """Copie de travail jetable (le partage est lent) : app3 sans tests ni démonstration, maj, point d'entrée."""
+    if os.path.isdir(sources):
+        shutil.rmtree(sources)          # copie de travail jetable, recréée à chaque construction
+    shutil.copytree(os.path.join(ici, APP), os.path.join(sources, APP),
+                    ignore=shutil.ignore_patterns(*IGNORE_SOURCES))
+    if os.path.isdir(os.path.join(ici, "maj")):           # J10 lot I : sources de MiseAJour.exe
+        shutil.copytree(os.path.join(ici, "maj"), os.path.join(sources, "maj"),
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    with open(os.path.join(sources, "lancer_monitoring.py"), "w", encoding="utf-8") as f:
+        f.write("import sys\nfrom app3.fenetre import main\nsys.exit(main())\n")
+
+
+def manquants(dossier):
+    """J7 : ce qui doit être dans le dossier construit (parties compilées du terminal, polices, icône) ; liste vide
+    = complet. paramiko et pyte sont dans le PYZ (pas de dossier) ; nacl, bcrypt, cryptography ont des .pyd."""
+    interne = os.path.join(dossier, "_internal")
+    m = [p for p in ("nacl", "bcrypt", "cryptography") if not os.path.isdir(os.path.join(interne, p))]
+    for rel in ((APP, "ui", "polices", "PlusJakartaSans.ttf"), (APP, "ui", "polices", "JetBrainsMono.ttf"),
+                (APP, "monitoring.png")):
+        if not os.path.isfile(os.path.join(interne, *rel)):
+            m.append("/".join(rel))
+    return m
+
+
+def completer_dossier(dossier, maj_exe, sources):
+    """J7 : copie de MiseAJour.exe et « Revenir a la 2.0.cmd » dans le dossier Monitoring construit (AVANT
+    version.txt) ; le .cmd copie cet exe hors du dossier de l'appli puis le lance avec --revenir 2."""
+    if maj_exe and os.path.isfile(maj_exe):
+        shutil.copy2(maj_exe, os.path.join(dossier, "MiseAJour.exe"))
+    secours = os.path.join(sources, "maj", SECOURS)
+    if os.path.isfile(secours):
+        shutil.copy2(secours, os.path.join(dossier, SECOURS))
+
+
 def construire_maj():
     """Construit MiseAJour.exe (--onefile --windowed, tkinter) ; renvoie son chemin, ou None (raison affichée)."""
     try:
@@ -157,14 +232,7 @@ def construire_maj():
             print(ALERTE_MAJ + " : tkinter absent du Python de ce PC (installeur python.org : cocher "
                   "« tcl/tk and IDLE »). Le bouton « Mettre à jour » utilisera 2_installer.cmd.", flush=True)
             return None
-        src = os.path.join(SOURCES, "maj")
-        subprocess.run([PY, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onefile",
-                        "--name", "MiseAJour", "--icon", os.path.join(SOURCES, "app", "monitoring.ico"),
-                        "--paths", src,
-                        "--add-data", os.path.join(SOURCES, "app", "monitoring.ico") + os.pathsep + ".",
-                        "--distpath", os.path.join(LOCAL, "dist_maj"), "--workpath", os.path.join(LOCAL, "pyinstaller_maj"),
-                        "--specpath", os.path.join(LOCAL, "pyinstaller_maj"),
-                        os.path.join(src, "maj_monitoring.py")], check=True)
+        subprocess.run([PY, "-m", "PyInstaller", *options_maj(SOURCES, LOCAL)], check=True)
         exe = os.path.join(LOCAL, "dist_maj", "MiseAJour.exe")
         if not os.path.isfile(exe):
             print(ALERTE_MAJ + " : MiseAJour.exe absent après PyInstaller.", flush=True)
@@ -289,49 +357,28 @@ def construire():
 
     jalon("sources")
     etape("Copie des sources en local")
-    if os.path.isdir(SOURCES):
-        shutil.rmtree(SOURCES)          # copie de travail jetable, recréée à chaque construction
-    shutil.copytree(os.path.join(ICI, "app"), os.path.join(SOURCES, "app"),
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    if os.path.isdir(os.path.join(ICI, "maj")):           # J10 lot I : sources de MiseAJour.exe
-        shutil.copytree(os.path.join(ICI, "maj"), os.path.join(SOURCES, "maj"),
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    with open(os.path.join(SOURCES, "lancer_monitoring.py"), "w", encoding="utf-8") as f:
-        f.write("from app.fenetre import main\nmain()\n")
+    copier_sources(ICI, SOURCES)
     verifier_non_bloquee()                          # témoin posé pendant la préparation ?
     version = verifier_meme_version(version_debut, lire_version(SOURCES))
 
     jalon("pyinstaller")
     etape("Construction (PyInstaller, 2 à 5 min)")
-    subprocess.run([PY, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
-                    "--name", "Monitoring", "--icon", os.path.join(SOURCES, "app", "monitoring.ico"),
-                    "--paths", SOURCES,
-                    "--collect-submodules", "keyring", "--hidden-import", "keyring.backends.Windows",
-                    *OPTIONS_SSH, *OPTIONS_PDF,
-                    "--add-data", os.path.join(SOURCES, "app", "monitoring.png") + os.pathsep + "app",
-                    "--distpath", SORTIE_LOCALE, "--workpath", os.path.join(LOCAL, "pyinstaller"),
-                    "--specpath", os.path.join(LOCAL, "pyinstaller"),
-                    os.path.join(SOURCES, "lancer_monitoring.py")], check=True)
+    subprocess.run([PY, "-m", "PyInstaller", *options_monitoring(SOURCES, LOCAL)], check=True)
     exe = os.path.join(SORTIE_LOCALE, "Monitoring", "Monitoring.exe")
     if not os.path.isfile(exe):
         sys.exit("ÉCHEC : Monitoring.exe absent après la construction.")
-    interne = os.path.join(SORTIE_LOCALE, "Monitoring", "_internal")    # v0.7 lot 2 : contrôle des paquets ssh
-    manquent = [p for p in ("nacl", "bcrypt", "cryptography", "pypdfium2", "pypdfium2_raw")   # parties compilées
-                if not os.path.isdir(os.path.join(interne, p))]                  # (paramiko, pyte : dans le PYZ)
-    dossier_pdf = os.path.join(interne, "pypdfium2_raw")
-    if "pypdfium2_raw" not in manquent and not any("pdfium" in n.lower() and n.lower().endswith((".dll", ".so"))
-                                                   for n in os.listdir(dossier_pdf)):
-        manquent.append("pdfium.dll (dans pypdfium2_raw)")
-    if manquent:   # J8 correcteur : la construction s'ARRÊTE (sinon Admin / aperçu PDF planteraient chez Louis)
-        sys.exit("ÉCHEC : parties compilées absentes de _internal : " + ", ".join(manquent) + ".\n"
+    manquent = manquants(os.path.join(SORTIE_LOCALE, "Monitoring"))
+    if manquent:   # J8 correcteur : la construction s'ARRÊTE (sinon le terminal ou l'apparence casseraient chez Louis)
+        sys.exit("ÉCHEC : parties absentes de _internal : " + ", ".join(manquent) + ".\n"
                  "Rien n'a été copié dans final\\executable. Relancer 1_construire.cmd ; si ça recommence, "
                  "envoyer construction.log à Claude.")
-    print("Parties compilées embarquées (ssh + PDF) : toutes", flush=True)
+    print("Parties compilées embarquées (ssh, polices, icône) : toutes", flush=True)
     jalon("maj")
     maj = construire_maj() if os.path.isdir(os.path.join(SOURCES, "maj")) else None   # J10 lot I (échec toléré)
     if maj is None and not os.path.isdir(os.path.join(SOURCES, "maj")):
         print(ALERTE_MAJ + " : dossier working\\maj absent.", flush=True)
 
+    completer_dossier(os.path.join(SORTIE_LOCALE, "Monitoring"), maj, SOURCES)     # J7 : avant version.txt
     jalon("copie")
     etape("Copie pour l'autre PC (final\\executable\\Monitoring)")
     cible = os.path.join(FINAL, "Monitoring")

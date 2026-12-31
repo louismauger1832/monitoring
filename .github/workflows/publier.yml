@@ -1,7 +1,9 @@
 name: Publier une version
 
-# La version vient de app/__init__.py. Si l'étiquette v<version> existe et n'a pas encore de release, le code de
-# l'étiquette est construit sous Windows puis publié : zip, empreinte SHA-256 et update.xml.
+# La version vient de app3/__init__.py (3.0 et suivantes ; app/ = la 2.0, plus construite). Si l'étiquette
+# v<version> existe et n'a pas encore de release, le code de l'étiquette est construit sous Windows puis publié : zip,
+# empreinte SHA-256 et update.xml. Le mot de ETIQUETTE (« bêta ») va dans le titre de la release, jamais dans le
+# numéro. Jamais --prerelease : la 2.0 et la 3.0 lisent releases/latest, qui saute les préversions.
 on:
   push:
     branches: [main]
@@ -29,10 +31,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          v=$(sed -nE 's/^VERSION = "([0-9]+\.[0-9]+)"$/\1/p' app/__init__.py)
-          test -n "$v"
+          brut=$(sed -nE 's/^VERSION = "([^"]*)"$/\1/p' app3/__init__.py)
+          v=$(printf '%s' "$brut" | sed -nE '/^[0-9]+\.[0-9]+$/p')
           publier=oui
-          if ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+          if [ -z "$v" ]; then
+            echo "VERSION « $brut » n'est pas au format x.y (version de travail) : rien à publier."; publier=non
+          elif ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
             echo "Pas d'étiquette v$v : rien à publier."; publier=non
           elif gh release view "v$v" >/dev/null 2>&1; then
             echo "La release v$v existe déjà."; publier=non
@@ -68,6 +72,23 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.9"
+      - name: Essai sous Python 3.9 (avant PyInstaller)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          MONITORING_DOSSIER: ${{ runner.temp }}/essai_conf
+        run: |
+          python --version
+          python -m compileall -q source/app3 source/maj
+          if ($LASTEXITCODE -ne 0) { throw "compileall : syntaxe refusée par Python 3.9" }
+          python -m pip install --disable-pip-version-check -q PySide6-Essentials keyring paramiko pyte
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location source
+          python -c "import app3.retour, app3.maj_github, app3.mise_a_jour, app3.fenetre; print('app3 importé sous', __import__('sys').version)"
+          $c = $LASTEXITCODE
+          Pop-Location
+          if ($c -ne 0) { throw "import de app3 impossible sous Python 3.9" }
+          python source/maj/maj_monitoring.py --help
+          if ($LASTEXITCODE -ne 0) { throw "maj_monitoring.py --help a échoué sous Python 3.9" }
       - name: Construire Monitoring.exe et MiseAJour.exe
         run: |
           New-Item -ItemType Directory -Force final/executable | Out-Null
@@ -76,6 +97,9 @@ jobs:
           $lue = (Get-Content final/executable/Monitoring/version.txt).Trim()
           if ($lue -ne $env:VERSION) { throw "version.txt : $lue au lieu de $env:VERSION" }
           if (-not (Test-Path final/executable/MiseAJour.exe)) { throw "MiseAJour.exe absent" }
+          foreach ($f in @("Monitoring.exe", "MiseAJour.exe", "Revenir a la 2.0.cmd")) {
+            if (-not (Test-Path "final/executable/Monitoring/$f")) { throw "Monitoring/$f absent" }
+          }
       - name: Vérifier que l'appli démarre
         run: |
           $p = Start-Process final/executable/Monitoring/Monitoring.exe -PassThru
@@ -83,6 +107,11 @@ jobs:
           if ($p.HasExited) { throw "Monitoring.exe s'est arrêté (code $($p.ExitCode))" }
           Stop-Process -Id $p.Id -Force
           "Monitoring.exe tourne toujours après 25 s"
+          $q = Start-Process final/executable/Monitoring/Monitoring.exe -ArgumentList "--cache" -PassThru
+          Start-Sleep -Seconds 15
+          if ($q.HasExited) { throw "Monitoring.exe --cache s'est arrêté (code $($q.ExitCode))" }
+          Stop-Process -Id $q.Id -Force
+          "Monitoring.exe --cache (démarrage avec Windows réglé par la 2.0) tourne toujours après 15 s"
       - name: Préparer les fichiers
         run: |
           New-Item -ItemType Directory -Force paquet, publication | Out-Null
@@ -94,7 +123,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $etq = ""
+          $m = Select-String -Path source/app3/__init__.py -Pattern '^ETIQUETTE = "(.*)"$' -Encoding utf8
+          if ($m) { $etq = $m.Matches[0].Groups[1].Value }
+          $titre = ("Monitoring $env:VERSION $etq").Trim()
           gh release create "v$env:VERSION" (Get-ChildItem publication -File).FullName `
-            --repo $env:GITHUB_REPOSITORY --verify-tag --title "Monitoring $env:VERSION" `
+            --repo $env:GITHUB_REPOSITORY --verify-tag --title $titre --latest `
             --notes-file "outils/versions/$env:VERSION.md"
           exit $LASTEXITCODE
