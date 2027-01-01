@@ -52,4 +52,20 @@ jobs:
       - name: Paquets Python (mêmes versions que le serveur)
         run: pip install -q PySide6-Essentials==6.12.1 pyte==0.8.2 paramiko==5.1.0 keyring==25.7.0 cryptography pytest==9.2.0
       - name: pytest ${{ matrix.fichier }}
-        run: timeout 25m python -m pytest -q -p no:cacheprovider -rs "tests_appli3/${{ matrix.fichier }}"
+        run: timeout 25m python -m pytest -q -p no:cacheprovider -rs --junitxml=resultat.xml "tests_appli3/${{ matrix.fichier }}"
+      - name: Échecs en annotations (lisibles sans droits d'admin par l'API check-runs)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          if not os.path.exists("resultat.xml"):
+              print("::error title=aucun resultat::pytest n'a rien écrit (coupé ou planté)"); raise SystemExit
+          n = 0
+          for cas in ET.parse("resultat.xml").iter("testcase"):
+              for k in ("failure", "error"):
+                  e = cas.find(k)
+                  if e is not None and n < 45:
+                      texte = ((e.get("message") or "") + " | " + (e.text or "")[-1500:]).replace("\n", "%0A")
+                      print(f"::error title={k} {cas.get('name')}::{texte[:3000]}")
+                      n += 1
+          PY
