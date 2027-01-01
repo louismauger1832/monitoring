@@ -51,6 +51,17 @@ J23 lot A (01/01/2027, choix de Louis) : lancer des discussions en Remote Contro
   que le relais le confirme, 30 s au plus, ou jusqu'à la prochaine action pour un échec), la réponse du relais pour
   le reste. Comparé à : des QCheckBox posées sur les lignes (rejeté : le tableau est dessiné, elles ne suivraient ni
   le défilement ni le repli) ; les actions seulement dans la carte Détail (rejeté : pas de choix multiple).
+3.4 (01/01/2027, Louis : « Confirmer doit apparaître plus visiblement ; le bouton Lancer doit varier selon l'état »,
+  puis « supprimer des discussions »). Règles : UN bouton d'action à place et largeur fixes dont le texte et le style
+  suivent les cases (mode() : rien -> grisé « Cocher des discussions » ; arrêtées -> « Lancer en Remote Control (N) »,
+  primaire ; lancées sur le serveur, même en erreur -> « Arrêter (N) », danger ; mélange -> grisé « Sélection
+  mixte ») ; « Supprimer (N) » à sa droite, actif seulement pour des arrêtées ; toute confirmation (arrêt,
+  suppression, depuis la barre ou le menu de ligne) s'ouvre dans la barre même, peinte en bandeau teinté danger, avec
+  un bouton PLEIN rouge juste à droite (jamais sous le curseur du clic qui l'ouvre) ; oubliée par Échap, onglet quitté,
+  6 s, ou si une cible change d'état ; une confirmation = UNE série de N demandes l'une après l'autre (le serveur en
+  prend une par demande), chaque résultat sur sa ligne. Une case dont l'état change au relevé est DÉCOCHÉE (le geste
+  voulu au clic ne devient jamais un autre). Corbeille : bouton « Corbeille (N) » de l'en-tête, panneau figé pendant
+  qu'il est ouvert, « Restaurer » par discussion. Routes absentes : tout grisé avec la raison.
 Python 3.9 (PC de Louis) : pas de syntaxe 3.10+.
 """
 import re
@@ -59,7 +70,7 @@ from datetime import datetime
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFontMetricsF, QGuiApplication, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QHBoxLayout, QMenu, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QMenu, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from .page_batterie import TexteBorne
 from .page_processus import conf_de, cpu_txt, fenetre_reduite, ram_txt
@@ -100,9 +111,19 @@ TEXTES_LANCEMENT = {"serveur": ("sur serveur", "ok_txt"), "mort": ("en erreur", 
                     "ailleurs": ("ailleurs", "att_txt"), "arretee": ("arrêtée", "discret"),
                     None: ("—", "discret")}
 TEXTES_RESULTAT = {"lancee": ("lancée", "ok_txt"), "deja_lancee": ("déjà lancée", "att_txt"),
-                   "arretee": ("arrêt fait", "ok_txt"), "echec": ("échec", "danger_txt")}
-EN_COURS = {"lancer": "lancement…", "arreter": "arrêt…", "epingler": "épingle…"}
+                   "arretee": ("arrêt fait", "ok_txt"), "supprimee": ("supprimée", "ok_txt"),
+                   "echec": ("échec", "danger_txt")}
+EN_COURS = {"lancer": "lancement…", "arreter": "arrêt…", "epingler": "épingle…", "supprimer": "suppression…"}
 RELAIS_ANCIEN = "Le relais ne propose pas encore le lancement en Remote Control (relais à mettre à jour)."
+# 3.4 (01/01/2027, Louis) : UN bouton d'action qui suit la sélection, « Supprimer (N) » à sa droite, confirmation dans
+# un bandeau teinté danger juste à côté, corbeille restaurable.
+SUPPR_ANCIEN = "Le relais ne propose pas encore la suppression (relais à mettre à jour)."
+GROUPE = {"arretee": "lancer", "serveur": "arreter", "mort": "arreter"}    # état de la ligne -> geste possible
+TEXTES_ACTION = ("Cocher des discussions", "Lancer en Remote Control (10)", "Arrêter (10)", "Sélection mixte",
+                 "Lancement…", "Arrêt…", "Suppression…")
+MIXTE = ("Sélection mixte : coche des discussions du même état, arrêtées pour les lancer ou les supprimer, lancées "
+         "sur le serveur pour les arrêter.")
+CONFIRMER = {"arreter": "Confirmer l'arrêt", "supprimer": "Confirmer la suppression"}
 
 
 def etat_lancement(d):
@@ -629,6 +650,121 @@ class ColonneServeur(QObject):
         p.restore()
 
 
+# ------------------------------------------------------------------ 3.4 : barre d'actions, bandeau, corbeille
+class BarreActions(QWidget):
+    """Barre d'actions à hauteur fixe. Pendant une confirmation (arrêt, suppression), elle se peint en BANDEAU teinté
+    danger sur toute sa largeur (rien ne bouge : seuls la teinte et les boutons de la place réservée changent)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.danger = False
+
+    def poser_danger(self, oui):
+        if oui != self.danger:
+            self.danger = oui
+            self.update()
+
+    def paintEvent(self, e):
+        if not self.danger:
+            return
+        cote, gap = theme.m("page_cote"), theme.m("grille_gap")
+        r = QRectF(cote - 10, 0.5, self.width() - 2 * cote + 20, self.height() - gap - 1)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        d = theme.c("danger")
+        vif = theme.est_vif()
+        p.setPen(QPen(d if vif else theme.alpha(d, .55), 1))
+        p.setBrush(theme.alpha(d, .09 if vif else .13))
+        if vif:
+            p.drawRect(r)
+        else:
+            p.drawRoundedRect(r, 12, 12)
+        p.end()
+
+
+class BoutonPlein(BoutonFixe):
+    """« Confirmer l'arrêt / la suppression » : bouton PLEIN rouge (le plus visible de la page)."""
+
+    def _theme(self, *_a):
+        vif = theme.est_vif()
+        fond = theme.c("danger" if vif else "danger_txt")
+        texte = theme.c("sur_accent")
+        survol = fond.darker(115)
+        self.setStyleSheet(f"QPushButton {{ background: {fond.name()}; border: 1px solid {fond.name()}; "
+                           f"color: {texte.name()}; }} QPushButton:hover {{ background: {survol.name()}; "
+                           f"border-color: {survol.name()}; }}")
+        super()._theme()
+
+
+class PanneauCorbeille(QFrame):
+    """Liste de la corbeille (popup SOUS le bouton « Corbeille », jamais sous le curseur) : une ligne par discussion,
+    bouton « Restaurer ». Construite à l'ouverture et FIGÉE ensuite : une discussion restaurée garde sa ligne
+    (« restaurée », bouton grisé), rien ne remonte sous la souris."""
+    MAX = 200
+
+    def __init__(self, page, elements):
+        super().__init__(page, Qt.WindowType.Popup)
+        self.page = page
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setObjectName("corbeille")
+        fond, bord = theme.c("surface"), theme.c("bord")
+        self.setStyleSheet(f"QFrame#corbeille {{ background: {fond.name()}; border: 1px solid "
+                           f"rgba({bord.red()},{bord.green()},{bord.blue()},{bord.alpha()}); "
+                           f"border-radius: {0 if theme.est_vif() else 10}px; }}")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
+        tete = cartes.Texte(f"Corbeille de l'onglet Claude · {pluriel(len(elements), 'discussion')}", "texte", 13, 650)
+        lay.addWidget(tete)
+        self.lignes = {}                        # session -> (texte d'état, bouton)
+        if not elements:
+            lay.addWidget(cartes.Texte("La corbeille est vide.", "doux", 12.5, 500))
+        corps = QWidget()
+        cl = QVBoxLayout(corps)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(6)
+        for x in elements[:self.MAX]:
+            s = x.get("session")
+            ligne = QHBoxLayout()
+            titre = str(x.get("titre") or "discussion")
+            t = TexteBorne(2, "texte", 12.5, 500)
+            t.setFixedWidth(340)
+            t.setText(f"{titre}\n{x.get('projet') or '—'} · supprimée {heure_iso(x.get('supprimee_le'))}")
+            etat = TexteBorne(1, "doux", 12, 500)
+            etat.setFixedWidth(150)
+            b = BoutonFixe("Restaurer", ("Restaurer", "Restauration…"))
+            b.clicked.connect(lambda _c=False, s_=s: self.page.restaurer(s_))
+            ligne.addWidget(t)
+            ligne.addWidget(etat)
+            ligne.addWidget(b)
+            cl.addLayout(ligne)
+            self.lignes[s] = (etat, b)
+        if elements:
+            zone = QScrollArea()
+            zone.setWidgetResizable(True)
+            zone.setWidget(corps)
+            zone.setFrameShape(QFrame.Shape.NoFrame)
+            zone.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            zone.setMinimumWidth(corps.sizeHint().width() + 14)
+            zone.setMaximumHeight(360)
+            zone.setMinimumHeight(min(360, 48 * min(len(elements), 7)))
+            lay.addWidget(zone)
+        self.rafraichir()
+
+    def rafraichir(self):
+        """État de chaque ligne depuis la page (seule source : page.restaurations, page.en_cours_corbeille)."""
+        for s, (etat, b) in self.lignes.items():
+            r = self.page.restaurations.get(s)
+            en_vol = self.page.en_cours_corbeille == s
+            t, role = ("restauration…", "doux") if en_vol else (
+                ("restaurée", "ok_txt") if r == "ok" else ((f"échec : {r}", "danger_txt") if r else ("", "doux")))
+            etat.setText(t)
+            etat.definir_role(role)
+            raison = self.page.raison_restaurer(s)
+            b.setEnabled(raison is None and r != "ok")
+            b.setToolTip(raison or ("Déjà restaurée" if r == "ok" else "Remettre la discussion dans l'onglet Claude"))
+
+
 # ------------------------------------------------------------------ page
 class PageClaude(QWidget):
     ouvrir_terminal = Signal(str, str)        # J23 : (session tmux lancée par le serveur, titre) -> onglet Terminal
@@ -650,12 +786,19 @@ class PageClaude(QWidget):
         self.t_demande = 0.0
         self._index = {}
         # J23 : une seule source par état
-        self.coches = {}                     # session -> True, dans l'ordre des clics (cases cochées)
+        self.coches = {}                     # session -> groupe au clic ("lancer" | "arreter"), ordre des clics
         self.en_cours = {}                   # session -> "lancer" | "arreter" | "epingler" (demande en vol)
         self.resultats = {}                  # session -> {"etat", "raison", "t"} (dernier résultat, R3)
         self.epingles = {}                   # session -> {"v": bool, "t"} : réponse d'épingle pas encore relevée
-        self.arret_arme = None               # session dont l'arrêt attend « Confirmer » (une seule à la fois)
+        self.confirmation = None             # 3.4 : {"action": "arreter"|"supprimer", "sessions": [...]} en attente
+        self.serie = None                    # 3.4 : {"action", "file": [...], "bilan": [...]} : N demandes, une à une
         self.routes_absentes = False         # une route J23 a répondu 404 : relais ancien
+        self.suppr_absente = False           # 3.4 : /v3/claude/supprimer a répondu 404
+        self.corbeille = None                # 3.4 : liste de GET /v3/claude/corbeille (None : pas encore lue)
+        self.corbeille_erreur = None         # raison si la corbeille est illisible (route absente, panne)
+        self.restaurations = {}              # session -> "ok" | raison de l'échec (panneau de la corbeille)
+        self.en_cours_corbeille = None       # session dont la restauration est en vol
+        self._panneau = None                 # panneau de la corbeille ouvert
         self.message = ("", "doux")          # barre d'actions
         self._menu = None                    # menu de ligne ouvert (un seul ; détruit à sa fermeture)
 
@@ -675,30 +818,43 @@ class PageClaude(QWidget):
         self.t_reprise_echecs = TexteStatut("", "danger_txt", droite=False)
         o.addWidget(self.t_reprise, 1)
         o.addWidget(self.t_reprise_echecs, 1)
+        self.b_corbeille = BoutonFixe("Corbeille", ("Corbeille (999)",))
+        self.b_corbeille.clicked.connect(self.ouvrir_corbeille)
+        o.addWidget(self.b_corbeille)
         o.addWidget(self.b_avancement)
         lay.addWidget(self.outils)
-        # J23 : barre d'actions (hauteur fixe, toujours là) : Lancer (N) · message (2 lignes réservées) · Confirmer /
-        # Annuler (place réservée, cachés hors confirmation d'arrêt ; jamais sous le menu d'une ligne)
-        self.actions = QWidget()
-        a = QHBoxLayout(self.actions)
-        a.setSpacing(10)
-        self.b_lancer = BoutonFixe("Lancer en Remote Control", ("Lancer en Remote Control (10)", "Lancement…"),
-                                   "primaire")
-        self.b_lancer.clicked.connect(self.lancer)
-        self.t_message = TexteBorne(2, "doux", 12.5)
-        self.b_confirmer = BoutonFixe("Confirmer", ("Confirmer",), "danger")
+        # 3.4 : barre d'actions à hauteur fixe, deux rangées. 1re : bouton d'action (texte et style selon la
+        # sélection) · « Supprimer (N) » · place réservée du bouton plein « Confirmer … » (juste à droite : l'œil est
+        # déjà là, jamais sous le curseur du clic qui l'ouvre). 2e : message / question · place réservée d'« Annuler ».
+        # Pendant une confirmation, la barre se peint en bandeau teinté danger.
+        self.actions = BarreActions()
+        va = QVBoxLayout(self.actions)
+        va.setSpacing(4)
+        r1, r2 = QHBoxLayout(), QHBoxLayout()
+        r1.setSpacing(10)
+        r2.setSpacing(10)
+        self.b_action = BoutonFixe(TEXTES_ACTION[0], TEXTES_ACTION)
+        self.b_action.clicked.connect(self.action)
+        self.b_supprimer = BoutonFixe("Supprimer", ("Supprimer (10)",))
+        self.b_supprimer.clicked.connect(self.armer_suppression)
+        self.b_confirmer = BoutonPlein(CONFIRMER["arreter"], tuple(CONFIRMER.values()), "danger")
         self.b_annuler = BoutonFixe("Annuler", ("Annuler",))
-        self.b_confirmer.clicked.connect(self.confirmer_arret)
+        self.b_confirmer.clicked.connect(self.confirmer)
         self.b_annuler.clicked.connect(self.annuler_confirmation)
+        self.t_message = TexteBorne(2, "doux", 12.5)
         for b in (self.b_confirmer, self.b_annuler):
             sp = b.sizePolicy()
             sp.setRetainSizeWhenHidden(True)
             b.setSizePolicy(sp)
             b.hide()
-        a.addWidget(self.b_lancer, 0, Qt.AlignmentFlag.AlignVCenter)
-        a.addWidget(self.t_message, 1, Qt.AlignmentFlag.AlignVCenter)
-        a.addWidget(self.b_confirmer, 0, Qt.AlignmentFlag.AlignVCenter)
-        a.addWidget(self.b_annuler, 0, Qt.AlignmentFlag.AlignVCenter)
+        r1.addWidget(self.b_action)
+        r1.addWidget(self.b_supprimer)
+        r1.addWidget(self.b_confirmer)
+        r1.addStretch(1)
+        r2.addWidget(self.t_message, 1, Qt.AlignmentFlag.AlignVCenter)
+        r2.addWidget(self.b_annuler, 0, Qt.AlignmentFlag.AlignVCenter)
+        va.addLayout(r1)
+        va.addLayout(r2)
         self.actions.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         lay.addWidget(self.actions)
         self._t_conf = QTimer(self)
@@ -752,8 +908,10 @@ class PageClaude(QWidget):
     def _theme(self, *_a):
         cote = theme.m("page_cote")
         self.outils.layout().setContentsMargins(cote, 0, cote, theme.m("grille_gap"))
-        self.actions.layout().setContentsMargins(cote, 0, cote, theme.m("grille_gap"))
-        self.actions.setFixedHeight(max(theme.m("bouton_h") + 4, self.t_message.height()) + theme.m("grille_gap"))
+        gap = theme.m("grille_gap")
+        self.actions.layout().setContentsMargins(cote, 6, cote, gap + 6)
+        self.actions.setFixedHeight(theme.m("bouton_h") + 4 + max(theme.m("bouton_h"), self.t_message.height())
+                                    + 4 + 12 + gap)
 
     def lien(self):
         return str((self.rep or {}).get("tableau") or AVANCEMENT)
@@ -771,6 +929,11 @@ class PageClaude(QWidget):
         super().hideEvent(e)
         self._minuteur.stop()
         self.annuler_confirmation()          # J23 : quitter l'onglet oublie la confirmation d'arrêt
+        if self._panneau is not None:
+            try:
+                self._panneau.close()
+            except RuntimeError:
+                pass
 
     def partiel(self):
         return bool(((self.rep or {}).get("lecture") or {}).get("partiel"))
@@ -818,6 +981,8 @@ class PageClaude(QWidget):
         self._montrer_reprise()
         self._montrer_detail()
         self._montrer_actions()
+        if self.corbeille is None and self.corbeille_erreur != SUPPR_ANCIEN:
+            self.lire_corbeille()                # 3.4 : une fois au 1er relevé réussi, puis après chaque action
 
     def _replis_defaut(self, noeuds):
         """Première vue d'un élément : projets et agents dépliés ; discussions REPLIÉES (J22, n° 7), même ouvertes.
@@ -879,25 +1044,30 @@ class PageClaude(QWidget):
         return None
 
     def raison_case(self, n):
-        """None si la discussion peut être cochée (R1), sinon pourquoi (infobulle, barre d'actions)."""
+        """None si la discussion peut être cochée, sinon pourquoi (infobulle, barre d'actions). 3.4 : cochable si
+        arrêtée (lancer, supprimer) OU lancée par le serveur, même en erreur (arrêter) ; jamais « ailleurs »."""
         if n is None or n["gris"]:
             return "La discussion n'apparaît plus dans le dernier relevé."
-        if self.raison_lancer() is not None:
-            return self.raison_lancer()
+        if not self.routes_ok():
+            return RELAIS_ANCIEN
         s = session_de(n["d"])
         if s is None:
-            return "Identifiant de session absent : impossible de la lancer."
+            return "Identifiant de session absent : aucune action possible."
         if s in self.en_cours:
             return "Une demande est en cours pour cette discussion."
         e = etat_lancement(n["d"])
-        if e in ("serveur", "mort"):
-            return "Déjà lancée sur le serveur : une discussion n'est jamais lancée deux fois."
         if e == "ailleurs":
-            return "Ouverte ailleurs (terminal web, PC) : une discussion n'est jamais lancée deux fois."
+            return "Ouverte ailleurs (terminal web, PC) : ni lançable ni arrêtable d'ici."
         r = self.resultats.get(s)
-        if r and r["etat"] in ("lancee", "deja_lancee"):
+        if r and e == "arretee" and r["etat"] in ("lancee", "deja_lancee"):
             return "Lancée à l'instant : en attente du prochain relevé."
-        return None
+        if r and e in ("serveur", "mort") and r["etat"] == "arretee":
+            return "Arrêtée à l'instant : en attente du prochain relevé."
+        if r and r["etat"] == "supprimee":
+            return "Supprimée à l'instant : en attente du prochain relevé."
+        if e == "arretee" and self.raison_lancer() is not None and self.raison_supprimer(n) is not None:
+            return self.raison_lancer()
+        return None if e in GROUPE else RELAIS_ANCIEN
 
     def basculer_case(self, cle):
         n = self._discussion(cle)
@@ -908,16 +1078,33 @@ class PageClaude(QWidget):
         else:
             r = self.raison_case(n)
             if r is None and len(self.coches) >= MAX_LANCER:
-                r = f"{MAX_LANCER} discussions au plus par lancement."
+                r = f"{MAX_LANCER} discussions au plus à la fois."
             if r is not None:
                 self.message = (r, "att_txt")
             else:
-                self.coches[s] = True
+                self.coches[s] = GROUPE[etat_lancement(n["d"])]
                 self.resultats.pop(s, None)          # un nouveau choix efface l'ancien échec de la ligne
                 self.message = ("", "doux")
         self._montrer_arbre()
         self._montrer_actions()
         return s is not None and s in self.coches
+
+    def mode(self):
+        """Mode du bouton d'action, calculé depuis les cases cochées (seule source) : "vide" | "lancer" |
+        "arreter" | "mixte"."""
+        g = set(self.coches.values())
+        if not g:
+            return "vide"
+        return g.pop() if len(g) == 1 else "mixte"
+
+    def action(self):
+        """Clic sur le bouton d'action : lancer ou armer l'arrêt, selon la sélection."""
+        m = self.mode()
+        if m == "lancer":
+            return self.lancer()
+        if m == "arreter":
+            return self.armer_arret()
+        return None
 
     def cocher(self, session):
         """Cocher par identifiant de session (tests, captures) ; rend vrai si la case est cochée."""
@@ -931,8 +1118,8 @@ class PageClaude(QWidget):
     def lancer(self):
         """« Lancer en Remote Control (N) » : UNE demande pour toutes les cases (1 à 10) ; rien si une demande est
         déjà en vol, si une confirmation est ouverte ou si le relais ne sait pas lancer."""
-        if not self.coches or self.raison_lancer() is not None or self.arret_arme is not None \
-                or self.acces.en_vol("claude_lancer") or len(self.coches) > MAX_LANCER:
+        if self.mode() != "lancer" or self.raison_lancer() is not None or self.confirmation is not None \
+                or self.serie is not None or self.acces.en_vol("claude_lancer") or len(self.coches) > MAX_LANCER:
             return None
         sessions = list(self.coches)
         n = self.acces.envoyer("/v3/claude/lancer", {"sessions": sessions},
@@ -993,7 +1180,7 @@ class PageClaude(QWidget):
         self._montrer_actions()
         self.relire()
 
-    # ---- arrêter (R2 : confirmation ; R4 : seulement ce que le serveur a lancé)
+    # ---- arrêter / supprimer (R2 : confirmation dans le bandeau ; R4 : seulement ce que le serveur a lancé)
     def raison_arret(self, n):
         if n is None or n["gris"]:
             return "La discussion n'apparaît plus dans le dernier relevé."
@@ -1009,68 +1196,300 @@ class PageClaude(QWidget):
             return "Pas lancée par le serveur : rien à arrêter."
         return None
 
-    def demander_arret(self, cle):
-        n = self._discussion(cle)
-        r = self.raison_arret(n)
-        if r is not None:
-            self.message = (r, "att_txt")
-            self._montrer_actions()
-            return False
-        self.arret_arme = session_de(n["d"])
+    def raison_supprimer(self, n):
+        """None si la discussion peut aller à la corbeille : seulement une discussion arrêtée et fermée."""
+        if n is None or n["gris"]:
+            return "La discussion n'apparaît plus dans le dernier relevé."
+        if not self.routes_ok() or self.suppr_absente or "supprimer" not in (self.rep or {}):
+            return SUPPR_ANCIEN
+        sp = self.rep.get("supprimer")
+        if isinstance(sp, dict) and sp.get("permis") is False:
+            r = str(sp.get("raison") or "suppression indisponible sur le serveur")[:200]
+            return "Suppression impossible : " + r + ("" if r.endswith(".") else ".")
+        s = session_de(n["d"])
+        if s is None:
+            return "Identifiant de session absent : impossible de la supprimer."
+        if s in self.en_cours:
+            return "Une demande est en cours pour cette discussion."
+        e = etat_lancement(n["d"])
+        if e == "ailleurs":
+            return "Ouverte ailleurs (terminal web, PC) : la fermer d'abord."
+        if e in ("serveur", "mort"):
+            return "Lancée sur le serveur : l'arrêter d'abord."
+        if n["d"].get("vivante"):
+            return "Discussion ouverte : la fermer d'abord."
+        return None
+
+    def raison_suppression_selection(self):
+        """None si « Supprimer (N) » est possible : des cases cochées, toutes arrêtées, toutes supprimables."""
+        if self.mode() != "lancer":
+            return "Coche des discussions arrêtées pour les supprimer (corbeille restaurable)."
+        par = self._par_session()
+        for s in self.coches:
+            r = self.raison_supprimer(par.get(s))
+            if r is not None:
+                return r
+        return None
+
+    def _armer(self, action, sessions, question):
+        self.confirmation = {"action": action, "sessions": list(sessions)}
         self._t_conf.start(CONFIRMATION_S * 1000)
-        t = str(n["d"].get("titre") or "discussion")
-        self.message = (f"Arrêter « {t} » sur le serveur ? Sa session tmux sera fermée (discussion reprenable).",
-                        "att_txt")
+        self.message = (question, "danger_txt")
         self._montrer_actions()
         return True
 
+    def _occupe(self):
+        return self.confirmation is not None or self.serie is not None or self.acces.en_vol("claude_lancer")
+
+    def _refus(self, r):
+        self.message = (r, "att_txt")
+        self._montrer_actions()
+        return False
+
+    @staticmethod
+    def _court(titre):
+        t = str(titre or "discussion")
+        return t if len(t) <= 40 else t[:39] + "…"
+
+    def armer_arret(self):
+        """« Arrêter (N) » : ouvre le bandeau de confirmation pour les cases cochées (toutes lancées sur le serveur)."""
+        if self.mode() != "arreter" or self._occupe():
+            return False
+        par = self._par_session()
+        for s in self.coches:
+            r = self.raison_arret(par.get(s))
+            if r is not None:
+                return self._refus(r)
+        return self._armer("arreter", list(self.coches), self._question("arreter", list(self.coches)))
+
+    def demander_arret(self, cle):
+        """Menu de la ligne « Arrêter… » : même bandeau, pour cette seule discussion."""
+        n = self._discussion(cle)
+        r = self.raison_arret(n) or ("Une autre action est en cours." if self._occupe() else None)
+        if r is not None:
+            return self._refus(r)
+        s = session_de(n["d"])
+        return self._armer("arreter", [s], self._question("arreter", [s]))
+
+    def armer_suppression(self):
+        """« Supprimer (N) » : bandeau de confirmation pour les cases cochées (toutes arrêtées)."""
+        r = self.raison_suppression_selection() or ("Une autre action est en cours." if self._occupe() else None)
+        if r is not None:
+            return self._refus(r)
+        return self._armer("supprimer", list(self.coches), self._question("supprimer", list(self.coches)))
+
+    def demander_suppression(self, cle):
+        """Menu de la ligne « Supprimer… »."""
+        n = self._discussion(cle)
+        r = self.raison_supprimer(n) or ("Une autre action est en cours." if self._occupe() else None)
+        if r is not None:
+            return self._refus(r)
+        s = session_de(n["d"])
+        return self._armer("supprimer", [s], self._question("supprimer", [s]))
+
+    def _question(self, action, sessions):
+        if action == "arreter":
+            if len(sessions) == 1:
+                return (f"Arrêter « {self._court(self._titre_session(sessions[0]))} » sur le serveur ? Sa session "
+                        "tmux sera fermée ; elle reste reprenable.")
+            return (f"Arrêter {len(sessions)} discussions sur le serveur ? Leurs sessions tmux seront fermées ; "
+                    "elles restent reprenables.")
+        if len(sessions) == 1:
+            return (f"Supprimer « {self._court(self._titre_session(sessions[0]))} » ? Elle va dans la corbeille "
+                    "de l'onglet, restaurable.")
+        return f"Supprimer {len(sessions)} discussions ? Elles vont dans la corbeille de l'onglet, restaurables."
+
+    @property
+    def arret_arme(self):
+        """Sessions dont l'arrêt attend « Confirmer » (lecture seule, tirée de self.confirmation)."""
+        c = self.confirmation
+        return list(c["sessions"]) if c is not None and c["action"] == "arreter" else None
+
     def annuler_confirmation(self):
         """Annuler, Échap (protocole du socle), minuteur de CONFIRMATION_S, onglet quitté ; vrai si annulée."""
-        if self.arret_arme is None:
+        if self.confirmation is None:
             return False
-        self.arret_arme = None
+        self.confirmation = None
         self._t_conf.stop()
         self.message = ("", "doux")
         self._montrer_actions()
         return True
 
-    def confirmer_arret(self):
-        s = self.arret_arme
-        if s is None:
+    def confirmer(self):
+        """« Confirmer l'arrêt / la suppression » : UNE série de N demandes, l'une après l'autre (le serveur prend une
+        discussion par demande) ; chaque résultat sur sa ligne. Un 2e clic tombe à vide (confirmation consommée)."""
+        c = self.confirmation
+        if c is None:
             return None
-        self.arret_arme = None
+        self.confirmation = None
         self._t_conf.stop()
-        if self.acces.en_vol("claude_arreter"):
-            self.message = ("Un arrêt est déjà en cours.", "att_txt")
-            self._montrer_actions()
-            return None
-        n = self.acces.envoyer("/v3/claude/arreter", {"session": s, "confirme": True},
-                               lambda c, d, e: self._arret_recu(s, *en_dict(c, d, e)), cle="claude_arreter")
-        if n is not None:
-            self.en_cours[s] = "arreter"
-            self.message = ("Arrêt demandé…", "doux")
+        if self.serie is not None:
+            return self._refus("Une série de demandes est déjà en cours.")
+        for x in c["sessions"]:
+            self.en_cours[x] = c["action"]
+            self.coches.pop(x, None)
+        self.serie = {"action": c["action"], "file": list(c["sessions"]), "bilan": []}
+        self.message = (("Arrêt" if c["action"] == "arreter" else "Suppression") + " en cours…", "doux")
         self._montrer_arbre()
         self._montrer_actions()
+        return self._suivant()
+
+    confirmer_arret = confirmer
+
+    def _suivant(self):
+        sr = self.serie
+        if sr is None:
+            return None
+        if not sr["file"]:
+            self._fin_serie()
+            return None
+        s = sr["file"][0]
+        route = "/v3/claude/arreter" if sr["action"] == "arreter" else "/v3/claude/supprimer"
+        n = self.acces.envoyer(route, {"session": s, "confirme": True},
+                               lambda c, d, e: self._serie_recu(s, *en_dict(c, d, e)), cle="claude_serie")
+        if n is None:                          # impossible (une demande de la série déjà en vol) : attendre sa fin
+            return None
         return n
 
-    def _arret_recu(self, ses, code, d):
-        if self.en_cours.get(ses) == "arreter":
+    def _serie_recu(self, ses, code, d):
+        sr = self.serie
+        if sr is None or not sr["file"] or sr["file"][0] != ses:
+            return
+        sr["file"].pop(0)
+        act = sr["action"]
+        if self.en_cours.get(ses) == act:
             del self.en_cours[ses]
-        titre = self._titre_session(ses)
         if code == 200:
-            self._poser_resultat(ses, "arretee")
-            self.message = (f"« {titre} » arrêtée à {self._heure()}.", "ok_txt")
+            self._poser_resultat(ses, "arretee" if act == "arreter" else "supprimee")
+            sr["bilan"].append(("ok", ""))
         else:
-            raison = {404: "pas lancée par le serveur (déjà arrêtée ?)", 409: "ouverte ailleurs : pas arrêtable d'ici",
-                      0: "relais injoignable"}.get(code) or d.get("erreur") or f"refus du relais ({code})"
-            if code in (400, 404, 409) and d.get("erreur"):
-                raison = d["erreur"]
+            if act == "arreter":
+                raison = {404: "pas lancée par le serveur (déjà arrêtée ?)",
+                          409: "ouverte ailleurs : pas arrêtable d'ici", 0: "relais injoignable"}.get(code)
+            else:
+                raison = {404: "discussion introuvable", 409: "vivante ou lancée : l'arrêter d'abord",
+                          0: "relais injoignable"}.get(code)
+                if code == 404 and not str(d.get("erreur") or "").startswith("discussion"):
+                    self.suppr_absente = True
+                    raison = "relais à mettre à jour"
+            if code in (400, 404, 409) and d.get("erreur") and raison != "relais à mettre à jour":
+                raison = str(d["erreur"])
+            raison = raison or d.get("erreur") or f"refus du relais ({code})"
             self._poser_resultat(ses, "echec", raison)
-            self.message = (f"Arrêt de « {titre} » : échec ({raison}).", "danger_txt")
+            sr["bilan"].append(("echec", raison))
         self._montrer_arbre()
+        self._suivant()
         self._montrer_detail()
         self._montrer_actions()
+
+    def _fin_serie(self):
+        sr, self.serie = self.serie, None
+        ok = sum(1 for e, _r in sr["bilan"] if e == "ok")
+        ko = [r for e, r in sr["bilan"] if e == "echec"]
+        mot = ("arrêtée", "arrêtées") if sr["action"] == "arreter" else ("supprimée", "supprimées")
+        t = f"{'Arrêt' if sr['action'] == 'arreter' else 'Suppression'} à {self._heure()} : " + " · ".join(
+            x for x in ((pluriel(ok, *mot) if ok else ""),
+                        (pluriel(len(ko), "échec") + f" ({' ; '.join(list(dict.fromkeys(ko))[:3])})" if ko else ""))
+            if x) + "."
+        self.message = (t, "danger_txt" if ko and not ok else ("att_txt" if ko else "ok_txt"))
+        self._montrer_actions()
         self.relire()
+        if sr["action"] == "supprimer":
+            self.lire_corbeille()
+
+    # ---- corbeille (3.4)
+    def lire_corbeille(self):
+        if not self.isVisible():
+            return None
+        return self.acces.lire("/v3/claude/corbeille", lambda c, d, e: self._corbeille_recue(*en_dict(c, d, e)),
+                               cle="claude_corbeille")
+
+    def _corbeille_recue(self, code, d):
+        if code == 200 and isinstance(d.get("discussions"), list):
+            self.corbeille = [x for x in d["discussions"] if isinstance(x, dict) and session_de(x)][:1000]
+            self.corbeille_erreur = None
+        elif code == 404:
+            self.corbeille, self.corbeille_erreur = None, SUPPR_ANCIEN
+        else:
+            self.corbeille_erreur = d.get("erreur") or ("relais injoignable" if code == 0 else f"réponse {code}")
+        self._montrer_corbeille()
+
+    def _montrer_corbeille(self):
+        n = len(self.corbeille) if self.corbeille is not None else None
+        t = f"Corbeille ({n})" if n is not None else "Corbeille"
+        if self.b_corbeille.texte != t:
+            self.b_corbeille.definir_texte(t)
+        actif = self.corbeille is not None
+        if self.b_corbeille.isEnabled() != actif:
+            self.b_corbeille.setEnabled(actif)
+        b = (f"Corbeille de l'onglet : {pluriel(n, 'discussion supprimée', 'discussions supprimées')}, restaurables"
+             if actif else (self.corbeille_erreur or "Lecture de la corbeille…"))
+        if self.b_corbeille.toolTip() != b:
+            self.b_corbeille.setToolTip(b)
+
+    def ouvrir_corbeille(self):
+        """Panneau SOUS le bouton (jamais sous le curseur), figé pendant qu'il est ouvert."""
+        if self.corbeille is None:
+            return None
+        if self._panneau is not None:
+            try:
+                self._panneau.close()
+            except RuntimeError:
+                pass
+        self.restaurations = {}
+        m = PanneauCorbeille(self, self.corbeille)
+        m.destroyed.connect(lambda *_a, m_=m: setattr(self, "_panneau", None) if self._panneau is m_ else None)
+        self._panneau = m
+        m.adjustSize()
+        b = self.b_corbeille
+        pos = b.mapToGlobal(QPoint(b.width() - m.width(), b.height() + 4))
+        m.move(pos)
+        m.show()
+        return m
+
+    def raison_restaurer(self, s):
+        if self.corbeille_erreur == SUPPR_ANCIEN:
+            return SUPPR_ANCIEN
+        if self.en_cours_corbeille is not None:
+            return "Une restauration est en cours."
+        return None
+
+    def restaurer(self, session):
+        if self.raison_restaurer(session) is not None or self.restaurations.get(session) == "ok":
+            return None
+        n = self.acces.envoyer("/v3/claude/restaurer", {"session": session},
+                               lambda c, d, e: self._restaure(session, *en_dict(c, d, e)), cle="claude_restaurer")
+        if n is not None:
+            self.en_cours_corbeille = session
+            self._rafraichir_panneau()
+        return n
+
+    def _restaure(self, ses, code, d):
+        self.en_cours_corbeille = None
+        titre = next((str(x.get("titre") or "discussion") for x in self.corbeille or [] if x.get("session") == ses),
+                     "discussion")
+        if code == 200:
+            self.restaurations[ses] = "ok"
+            self.message = (f"« {self._court(titre)} » restaurée à {self._heure()}.", "ok_txt")
+        else:
+            r = d.get("erreur") or {0: "relais injoignable", 404: "route absente (relais à mettre à jour)",
+                                    409: "déjà présente dans l'onglet"}.get(code) or f"refus du relais ({code})"
+            self.restaurations[ses] = str(r)[:120]
+            self.message = (f"Restauration de « {self._court(titre)} » : échec ({r}).", "danger_txt")
+        self._rafraichir_panneau()
+        self._montrer_actions()
+        self.lire_corbeille()
+        self.relire()
+
+    def _rafraichir_panneau(self):
+        if self._panneau is not None:
+            try:
+                self._panneau.rafraichir()
+            except RuntimeError:
+                self._panneau = None
+
+    def _raison_confirmation(self, action, n):
+        return self.raison_arret(n) if action == "arreter" else self.raison_supprimer(n)
 
     def _titre_session(self, s):
         n = self._par_session().get(s)
@@ -1192,6 +1611,10 @@ class PageClaude(QWidget):
         a = m.addAction("Arrêter…", lambda: self.demander_arret(cle))
         a.setEnabled(r is None)
         a.setToolTip(r or "Fermer sa session tmux sur le serveur (confirmation demandée)")
+        r = self.raison_supprimer(n)
+        a = m.addAction("Supprimer…", lambda: self.demander_suppression(cle))
+        a.setEnabled(r is None)
+        a.setToolTip(r or "Ranger la discussion dans la corbeille de l'onglet (restaurable, confirmation demandée)")
         self._menu = m
         if pos is not None:
             m.popup(pos)
@@ -1219,9 +1642,19 @@ class PageClaude(QWidget):
             if n is None or maintenant - r["t"] > GARDE_RESULTAT_S or (
                     self._t_envoi >= r["t"] and n["d"].get("epinglee") is r["v"]):
                 del self.epingles[s]
-        for s in list(self.coches):
-            if self.raison_case(par.get(s)) is not None:
-                del self.coches[s]
+        changees = []
+        for s, g in list(self.coches.items()):
+            n = par.get(s)
+            if self.raison_case(n) is not None or GROUPE.get(etat_lancement(n["d"])) != g:
+                del self.coches[s]             # 3.4 : état changé depuis le clic -> décochée (jamais un autre geste)
+                changees.append(s)
+        if changees and self.confirmation is None:
+            self.message = (f"{pluriel(len(changees), 'discussion a changé', 'discussions ont changé')} d'état depuis "
+                            "le clic : case décochée.", "att_txt")
+        if self.confirmation is not None and any(
+                self._raison_confirmation(self.confirmation["action"], par.get(s)) is not None
+                for s in self.confirmation["sessions"]):
+            self.annuler_confirmation()        # une cible a changé d'état pendant la question : on la retire
 
     def _rc(self, n):
         """Données de la colonne Remote Control d'une ligne de discussion (ColonneServeur les dessine)."""
@@ -1247,57 +1680,105 @@ class PageClaude(QWidget):
         raison = self.raison_case(n)
         coche = ses is not None and ses in self.coches
         epingle = self.epinglee(n)
-        bulle = ("Case : " + ("cochée, pour « Lancer en Remote Control »" if coche else
-                              (raison or "cocher pour lancer en Remote Control")) + "\n" + bulle
+        bulle = ("Case : " + ("cochée" if coche else
+                              (raison or ("cocher pour arrêter" if e in ("serveur", "mort") else
+                                          "cocher pour lancer en Remote Control ou supprimer"))) + "\n" + bulle
                  + ("\nToujours au démarrage (épinglée)." if epingle else "") + "\n« ⋯ » ou clic droit : actions.")
         return {"coche": coche, "actif": raison is None or coche, "texte": texte, "ton": ton, "epingle": epingle}, bulle
 
-    def _montrer_actions(self):
-        """Barre d'actions : bouton Lancer (N), message (R3), Confirmer / Annuler dans leur place réservée."""
+    def _etat_bouton(self):
+        """(texte, genre, raison si grisé, infobulle si actif) du bouton d'action : une seule fonction, lue depuis
+        les cases cochées (mode), la confirmation ouverte et les demandes en vol."""
         n = len(self.coches)
-        en_vol = self.acces.en_vol("claude_lancer")
-        texte = "Lancement…" if en_vol else (f"Lancer en Remote Control ({n})" if n else "Lancer en Remote Control")
-        if self.b_lancer.texte != texte:
-            self.b_lancer.definir_texte(texte)
+        if self.acces.en_vol("claude_lancer"):
+            return "Lancement…", "", "Lancement en cours.", None
+        if self.serie is not None:
+            return ("Arrêt…" if self.serie["action"] == "arreter" else "Suppression…"), "", "Demandes en cours.", None
+        c = self.confirmation
+        if c is not None and c["action"] == "arreter":
+            return f"Arrêter ({len(c['sessions'])})", "danger", "Confirmation ouverte : « Confirmer l'arrêt » à droite.", None
         if self.rep is None:
-            r = "Lecture des discussions…"
-        elif self.raison_lancer() is not None:
-            r = self.raison_lancer()
-        elif en_vol:
-            r = "Lancement en cours."
-        elif self.arret_arme is not None:
-            r = "Une confirmation d'arrêt est ouverte."
-        elif not n:
-            r = "Coche une ou plusieurs discussions arrêtées (10 au plus)."
+            return TEXTES_ACTION[0], "", "Lecture des discussions…", None
+        if not self.routes_ok():
+            return TEXTES_ACTION[0], "", RELAIS_ANCIEN, None
+        m = self.mode()
+        occupe = "Confirmation ouverte." if c is not None else None
+        if m == "vide":
+            rl = self.raison_lancer()
+            return TEXTES_ACTION[0], "", ("Coche des discussions arrêtées pour les lancer ou les supprimer, ou lancées "
+                                          "sur le serveur pour les arrêter (10 au plus)."
+                                          + (" " + rl if rl else "")), None
+        if m == "mixte":
+            return "Sélection mixte", "", MIXTE, None
+        if m == "lancer":
+            r = self.raison_lancer() or occupe
+            return (f"Lancer en Remote Control ({n})", "" if r else "primaire", r,
+                    f"Lancer {pluriel(n, 'discussion')} en Remote Control sur le serveur")
+        return (f"Arrêter ({n})", "danger", occupe,
+                f"Arrêter {pluriel(n, 'discussion')} sur le serveur (confirmation demandée)")
+
+    def _montrer_actions(self):
+        """Barre d'actions : bouton d'action selon la sélection, « Supprimer (N) », message (R3), bandeau de
+        confirmation (bouton plein « Confirmer … » et « Annuler » dans leurs places réservées)."""
+        texte, genre, raison, bulle = self._etat_bouton()
+        b = self.b_action
+        if (b.property("genre") or "") != genre:
+            b.setProperty("genre", genre)
+            b.definir_texte(texte)
+        elif b.texte != texte:
+            b.definir_texte(texte)
+        if b.isEnabled() != (raison is None):
+            b.setEnabled(raison is None)
+        if b.toolTip() != (raison or bulle):
+            b.setToolTip(raison or bulle)
+        # « Supprimer (N) » : seulement des arrêtées cochées ; grisé sinon, avec la raison
+        n = len(self.coches)
+        c = self.confirmation
+        rs = self.raison_suppression_selection() if self.rep is not None else "Lecture des discussions…"
+        if rs is None and (self.serie is not None or self.acces.en_vol("claude_lancer")):
+            rs = "Une autre action est en cours."
+        if rs is None and c is not None and c["action"] != "supprimer":
+            rs = "Confirmation ouverte."
+        if c is not None and c["action"] == "supprimer":
+            ts, rs = f"Supprimer ({len(c['sessions'])})", "Confirmation ouverte : « Confirmer la suppression » à droite."
         else:
-            r = None
-        actif = r is None
-        voulu = "primaire" if actif else ""
-        if (self.b_lancer.property("genre") or "") != voulu:
-            self.b_lancer.setProperty("genre", voulu)
-            self.b_lancer.definir_texte(self.b_lancer.texte)
-        if self.b_lancer.isEnabled() != actif:
-            self.b_lancer.setEnabled(actif)
-        bulle = r or f"Lancer {pluriel(n, 'discussion')} en Remote Control sur le serveur"
-        if self.b_lancer.toolTip() != bulle:
-            self.b_lancer.setToolTip(bulle)
-        ouvert = self.arret_arme is not None
-        for b in (self.b_confirmer, self.b_annuler):
-            if b.isHidden() == ouvert:
-                b.setVisible(ouvert)
+            ts = f"Supprimer ({n})" if n and self.mode() == "lancer" else "Supprimer"
+        if self.b_supprimer.texte != ts:
+            self.b_supprimer.definir_texte(ts)
+        if self.b_supprimer.isEnabled() != (rs is None):
+            self.b_supprimer.setEnabled(rs is None)
+        bs = rs or f"Ranger {pluriel(n, 'discussion')} dans la corbeille de l'onglet (restaurables)"
+        if self.b_supprimer.toolTip() != bs:
+            self.b_supprimer.setToolTip(bs)
+        # bandeau
+        ouvert = c is not None
+        if ouvert and self.b_confirmer.texte != CONFIRMER[c["action"]]:
+            self.b_confirmer.definir_texte(CONFIRMER[c["action"]])
+        for w in (self.b_confirmer, self.b_annuler):
+            if w.isHidden() == ouvert:
+                w.setVisible(ouvert)
+        self.actions.poser_danger(ouvert)
         t, role = self.message
         if not t:
-            if self.rep is not None and self.raison_lancer() is not None:
+            if self.rep is not None and not self.routes_ok():
+                t, role = RELAIS_ANCIEN, "att_txt"
+            elif self.mode() == "mixte":
+                t, role = MIXTE, "att_txt"
+            elif self.mode() == "lancer" and self.raison_lancer() is not None:
                 t, role = self.raison_lancer(), "att_txt"
-            elif n:
-                t, role = (f"{pluriel(n, 'discussion cochée', 'discussions cochées')} : « Lancer en Remote Control » "
-                           "les ouvre sur le serveur (claude --remote-control dans tmux).", "doux")
+            elif self.mode() == "lancer":
+                t, role = (f"{pluriel(n, 'discussion arrêtée cochée', 'discussions arrêtées cochées')} : les lancer "
+                           "en Remote Control sur le serveur, ou les supprimer (corbeille restaurable).", "doux")
+            elif self.mode() == "arreter":
+                t, role = (f"{pluriel(n, 'discussion lancée cochée', 'discussions lancées cochées')} : « Arrêter » "
+                           "ferme leurs sessions tmux sur le serveur (confirmation demandée).", "doux")
             else:
-                t, role = ("Coche des discussions pour les lancer en Remote Control sur le serveur ; « ⋯ » ou clic "
-                           "droit sur une ligne : ouvrir, toujours au démarrage, arrêter.", "discret")
+                t, role = ("Coche des discussions : arrêtées pour les lancer en Remote Control ou les supprimer, "
+                           "lancées pour les arrêter ; « ⋯ » ou clic droit sur une ligne : autres actions.", "discret")
         if self.t_message.text() != t:
             self.t_message.setText(t)
         self.t_message.definir_role(role)
+        self._montrer_corbeille()
 
     # ---- affichage
     def _montrer_reprise(self):
