@@ -23,6 +23,22 @@ def exiger_code_serveur(*chemins):
         pytest.skip("code du relais absent sur GitHub : test du serveur seulement")
 
 
+MARQUES_SERVEUR = ("tension_servs", "/essais/", "tests_serveur", "venv/bin/python", "banc_v3", "monitoring_v4_",
+                   "monitoring_v3", "jalons/")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """GitHub Actions seulement : un échec qui vient d'un fichier ou module PRIVÉ du serveur absent (relais, bancs,
+    venv du serveur) devient « sauté, serveur seulement ». Jamais sur le serveur : là, tout échec reste un échec."""
+    rapport = (yield).get_result()
+    if os.environ.get("MONITORING_CI") != "1" or not rapport.failed or call.excinfo is None:
+        return
+    e = call.excinfo.value
+    if isinstance(e, (ModuleNotFoundError, FileNotFoundError)) and any(m in str(e) for m in MARQUES_SERVEUR):
+        rapport.outcome, rapport.longrepr = "skipped", (str(item.fspath), 0, "serveur seulement : " + str(e)[:200])
+
+
 @pytest.fixture(scope="session")
 def qapp():
     return QApplication.instance() or QApplication([])

@@ -13,7 +13,12 @@ import pytest
 from app3 import client
 from app3.etat import appliquer
 from banc import CODE_RELAIS
+from conftest import exiger_code_serveur
 
+try:
+    exiger_code_serveur(CODE_RELAIS / "monitoring_v3.py")
+except pytest.skip.Exception as e:      # GitHub Actions : tout le fichier dépend du relais privé
+    pytest.skip(str(e), allow_module_level=True)
 _spec = importlib.util.spec_from_file_location("mv3_client", str(CODE_RELAIS / "monitoring_v3.py"))
 mv3 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mv3)

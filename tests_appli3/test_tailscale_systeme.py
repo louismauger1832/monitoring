@@ -175,6 +175,7 @@ def test_proprietaire_jamais_une_adresse_mail():
     assert PT.proprietaire(None) == "—"
 
 
+@pytest.mark.skipif(os.environ.get("MONITORING_CI") == "1", reason="copie GitHub : noms masqués, ordre alphabétique différent")
 def test_ordre_fixe_serveurs_puis_noms_jamais_par_etat():
     r = rep_tailscale()["appareils"]
     noms = [a["nom"] for a in sorted(r, key=PT.cle_ordre)]
@@ -246,6 +247,7 @@ def textes(w):
     return res
 
 
+@pytest.mark.skipif(os.environ.get("MONITORING_CI") == "1", reason="copie GitHub : noms masqués, ordre alphabétique différent")
 def test_tailscale_rien_demande_onglet_cache_puis_lecture(qapp, ts, relais):
     qapp.processEvents()
     assert relais.n("/v3/tailscale") == 0, "onglet jamais affiché : aucune demande"

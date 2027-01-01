@@ -45,6 +45,22 @@ def test_question_inconnue_sans_reponse(q):
     assert rep == []
 
 
+@pytest.mark.parametrize("q", [b"\x1b[?6n", b"\x1b[?5n", b"\x1b[?1s", b"\x1b[?1u", b"\x1b[?4m", b"\x1b[?2H",
+                               b"\x1b[?3A", b"\x1b[?1;2r", b"\x1b[?5X", b"\x1b[?2J"])
+def test_sequence_privee_inconnue_sans_effet(q):
+    """ESC[?6n (certains tmux) levait TypeError dans pyte (private=True inattendu) : aucune séquence privée ne fait
+    planter l'écran ; une inconnue n'a ni réponse ni effet sur le texte ni sur le curseur."""
+    e, f, rep = _ecran()
+    f.feed(b"ab\r\ncd")
+    avant = ([e.display[y] for y in range(e.lines)], e.cursor.x, e.cursor.y)
+    f.feed(q)
+    assert rep == []
+    if not q.endswith(b"J"):                     # ESC[?2J (effacement sélectif) : connu de pyte, il agit
+        assert ([e.display[y] for y in range(e.lines)], e.cursor.x, e.cursor.y) == avant
+    f.feed(b"\x1b[?25l\x1b[?25h")                # les modes privés connus (h / l) marchent toujours
+    assert e.cursor.hidden is False
+
+
 @pytest.mark.parametrize("morceaux", [1, 2, 3, 128])
 def test_sequence_ignoree_meme_coupee(morceaux):
     """ESC[>4;1m (modifyOtherKeys de vim / claude) ne met ni gras ni souligné, même coupé entre deux lectures ; le texte

@@ -48,6 +48,8 @@ _ma, _mi = (int(x) for x in ACTUELLE.split("."))
 SUIVANTE = f"{_ma + 1}.0" if _mi == 9 else f"{_ma}.{_mi + 1}"
 
 PREPARER = TRAVAIL / "jalons" / "J20_empaquetage" / "github_propose" / ".github" / "scripts" / "preparer.py"
+if not PREPARER.exists() and os.environ.get("MONITORING_CI") == "1":    # GitHub : le script publié du dépôt
+    PREPARER = TRAVAIL / ".github" / "scripts" / "preparer.py"
 _spec = importlib.util.spec_from_file_location("preparer_propose", PREPARER)
 P = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(P)
