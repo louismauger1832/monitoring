@@ -31,21 +31,43 @@ source). Règles ajoutées :
   Architecture : le tableau commun (ui.listes.Tableau) n'est ni modifié (d'autres pages s'en servent) ni dérivé
   (un seul composant de liste) : un filtre d'événements de la page change seulement le geste de la souris et du
   clavier sur les lignes qui ont des enfants.
+J23 lot A (01/01/2027, choix de Louis) : lancer des discussions en Remote Control sur le serveur, sans redémarrage.
+  Besoin : Louis coche des discussions et clique « Lancer en Remote Control (N) » ; sur chaque ligne il voit si la
+  discussion tourne sur le serveur, ailleurs (terminal web, PC) ou pas ; il peut l'arrêter (si le serveur l'a
+  lancée), la marquer « Toujours au démarrage » (épingle) et l'ouvrir dans le Terminal de l'appli.
+  Règles (départ J23) : R1 jamais lancée deux fois (le relais répond « déjà lancée » ; ici une discussion lancée ou
+  ouverte ailleurs ne peut pas être cochée) ; R2 rien ne part sans un clic, Arrêter demande une confirmation ; R3
+  chaque action a un résultat visible SUR SA LIGNE (colonne Remote Control) et dans la barre d'actions, jamais
+  silencieux ; R4 « Arrêter » seulement pour une discussion lancée PAR LE SERVEUR ; « ouverte ailleurs » n'est pas
+  arrêtable d'ici. Plus les règles de la 3.0 : rien ne bouge sous la souris (colonne Remote Control à largeur fixe,
+  toujours là ; barre d'actions à hauteur fixe ; boutons à place et largeur fixes, activés / grisés) ; jamais deux
+  actions différentes au même endroit (« Confirmer » est dans la barre d'actions, jamais sous le menu de la ligne) ;
+  double-clic = UNE demande (une demande en vol par route, bouton grisé pendant ; le 2e appui d'un double-clic sur
+  une case ne la décoche pas) ; relais ancien (champs « lancee » absents, route 404) : actions grisées AVEC la raison.
+  Architecture : comme pour le geste de dépliage (règle 4), le tableau commun n'est ni modifié ni dérivé : un 2e
+  filtre d'événements de la page (ColonneServeur) dessine la colonne Remote Control (case, état, épingle, « ⋯ ») par
+  dessus la peinture du tableau et reçoit ses clics. Une seule source par état : self.coches (cases),
+  self.en_cours (demandes en vol par discussion), self.resultats (dernier résultat par discussion, gardé jusqu'à ce
+  que le relais le confirme, 30 s au plus, ou jusqu'à la prochaine action pour un échec), la réponse du relais pour
+  le reste. Comparé à : des QCheckBox posées sur les lignes (rejeté : le tableau est dessiné, elles ne suivraient ni
+  le défilement ni le repli) ; les actions seulement dans la carte Détail (rejeté : pas de choix multiple).
 Python 3.9 (PC de Louis) : pas de syntaxe 3.10+.
 """
 import re
 import time
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFontMetricsF, QGuiApplication, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QHBoxLayout, QMenu, QSizePolicy, QVBoxLayout, QWidget
 
+from .page_batterie import TexteBorne
 from .page_processus import conf_de, cpu_txt, fenetre_reduite, ram_txt
+from .page_tailscale import BoutonFixe
 from .requetes import Acces, en_dict
 from .ui import cartes, theme
 from .ui.cartes import TexteStatut
-from .ui.listes import Colonne, LignesParesseuses, Tableau
+from .ui.listes import CONFIRMATION_S, Colonne, LignesParesseuses, Tableau
 from .ui.theme import duree_txt, nombre, pluriel
 from .vue_ensemble import borner
 
@@ -60,10 +82,69 @@ ETATS_DISCUSSION = {"au_travail": ("au travail", "ok_txt"), "au_repos": ("au rep
 ETATS_AGENT = {"en_cours": ("en cours", "ok_txt"), "fini": ("fini", "doux"), "echec": ("échec", "danger_txt"),
                "limite": ("limite atteinte", "att_txt"), "arrete": ("arrêté", "doux")}
 COLONNES = [Colonne("nom", "Projet · discussion · agent · processus", 0, "g", False),
-            Colonne("etat", "État", 104, "g", False, 560), Colonne("cpu", "CPU %", 60, "d", False, 640),
+            Colonne("rc", "Remote Control", 172, "g", False),          # J23 : toujours là (rien ne bouge)
+            Colonne("etat", "État", 104, "g", False, 600), Colonne("cpu", "CPU %", 60, "d", False, 640),
             Colonne("ram", "RAM", 76, "d", False, 700), Colonne("tokens", "Tokens", 96, "d", False)]
 NOMS_TOKENS = (("entree", "entrée"), ("sortie", "sortie"), ("cache_lecture", "cache lu"),
                ("cache_creation", "écrit"))
+
+
+# ------------------------------------------------------------------ J23 : lancement en Remote Control (fonctions pures)
+PREFIXE_TMUX_SERVEUR = "monitoring-serveur-claude-"
+MAX_LANCER = 10                        # contrat : 1 à 10 discussions par demande
+GARDE_RESULTAT_S = 30.0                # un résultat réussi reste affiché jusqu'à ce que le relais le confirme (≤ 30 s)
+RE_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+# libellés courts (la colonne garde sa largeur à 904 px en police à chasse fixe) ; le détail est dans l'infobulle
+# et la carte Détail
+TEXTES_LANCEMENT = {"serveur": ("sur serveur", "ok_txt"), "mort": ("en erreur", "danger_txt"),
+                    "ailleurs": ("ailleurs", "att_txt"), "arretee": ("arrêtée", "discret"),
+                    None: ("—", "discret")}
+TEXTES_RESULTAT = {"lancee": ("lancée", "ok_txt"), "deja_lancee": ("déjà lancée", "att_txt"),
+                   "arretee": ("arrêt fait", "ok_txt"), "echec": ("échec", "danger_txt")}
+EN_COURS = {"lancer": "lancement…", "arreter": "arrêt…", "epingler": "épingle…"}
+RELAIS_ANCIEN = "Le relais ne propose pas encore le lancement en Remote Control (relais à mettre à jour)."
+
+
+def etat_lancement(d):
+    """« lancee » du relais -> "serveur" | "mort" | "ailleurs" | "arretee", ou None si le relais ne l'envoie pas."""
+    if not isinstance(d, dict) or "lancee" not in d:
+        return None
+    l = d.get("lancee")
+    if l is None:
+        return "arretee"
+    if isinstance(l, dict) and l.get("ou") == "serveur":
+        return "mort" if l.get("mort") else "serveur"
+    return "ailleurs"                  # {"ou": "ailleurs"} ou forme inconnue : jamais lançable, jamais arrêtable
+
+
+def tmux_de(d):
+    """Nom de la session tmux d'une discussion lancée par le serveur (préfixe vérifié), sinon None."""
+    l = d.get("lancee") if isinstance(d, dict) else None
+    n = l.get("tmux") if isinstance(l, dict) and l.get("ou") == "serveur" else None
+    return n if isinstance(n, str) and n.startswith(PREFIXE_TMUX_SERVEUR) and len(n) <= 80 else None
+
+
+def session_de(d):
+    u = d.get("session") if isinstance(d, dict) else None
+    return u if isinstance(u, str) and RE_UUID.match(u) else None
+
+
+def resume_resultats(res):
+    """« 2 lancées · 1 déjà lancée · 1 échec (journal introuvable) » depuis [(etat, raison)]."""
+    n = {}
+    raisons = []
+    for e, r in res:
+        n[e] = n.get(e, 0) + 1
+        if e == "echec" and r and r not in raisons:
+            raisons.append(r)
+    m = []
+    if n.get("lancee"):
+        m.append(pluriel(n["lancee"], "lancée", "lancées"))
+    if n.get("deja_lancee"):
+        m.append(pluriel(n["deja_lancee"], "déjà lancée", "déjà lancées"))
+    if n.get("echec"):
+        m.append(pluriel(n["echec"], "échec") + (f" ({' ; '.join(raisons[:3])})" if raisons else ""))
+    return " · ".join(m) or "aucune réponse"
 
 
 # ------------------------------------------------------------------ formats
@@ -361,8 +442,197 @@ class DeplierAuClic(QObject):
         return False
 
 
+# ------------------------------------------------------------------ J23 : colonne Remote Control (dessin et clics)
+class ColonneServeur(QObject):
+    """2e filtre sur LE tableau commun (posé APRÈS DeplierAuClic, donc consulté avant lui) : dessine, dans la colonne
+    « rc » des lignes de discussion, la case à cocher, l'état de lancement, l'épingle et « ⋯ », par-dessus la
+    peinture du tableau ; reçoit les clics de la case et de « ⋯ », le clic droit et la touche Menu. Toutes les
+    places sont RÉSERVÉES sur chaque ligne de discussion (rien ne bouge quand un état change). Une ligne porte ses
+    données dans l["rc"] = {"coche", "actif", "texte", "ton", "epingle"} (et leur reflet dans la cellule cachée
+    « _rc », pour que le tableau repeigne la ligne quand elles changent)."""
+    CASE, EPINGLE, MENU = 16, 16, 24
+
+    def __init__(self, page, tableau):
+        super().__init__(tableau)
+        self.page, self.t = page, tableau
+        self._dernier = (None, None, -1e12)       # (clé, zone, heure de l'événement) du dernier appui traité
+        tableau.installEventFilter(self)
+
+    # ---- géométrie (repère du tableau)
+    def colonne(self):
+        for c, x, l in self.t.colonnes_visibles():
+            if c.cle == "rc":
+                return x, l
+        return None
+
+    def zones(self, i):
+        """{"case", "texte", "epingle", "menu"} -> QRectF de la ligne i, ou {} hors colonne."""
+        col = self.colonne()
+        if col is None or i < 0:
+            return {}
+        x, l = col
+        y, h = self.t.y_de(i), self.t.h_ligne
+        return {"case": QRectF(x, y + (h - self.CASE) / 2, self.CASE, self.CASE),
+                "texte": QRectF(x + self.CASE + 8, y, max(0, l - self.CASE - 8 - self.EPINGLE - self.MENU - 6), h),
+                "epingle": QRectF(x + l - self.MENU - self.EPINGLE - 2, y + (h - self.EPINGLE) / 2, self.EPINGLE,
+                                  self.EPINGLE),
+                "menu": QRectF(x + l - self.MENU, y, self.MENU, h)}
+
+    def zone_a(self, pos):
+        """(ligne, clé, zone) sous pos : zone « case » (marge de 5 px autour) ou « menu », sinon None."""
+        i = self.t.ligne_a(pos.y())
+        if i < 0:
+            return None, None, None
+        l = self.t.lignes[i]
+        if not l.get("rc"):
+            return l, l["cle"], None
+        z = self.zones(i)
+        if not z:
+            return l, l["cle"], None
+        if z["case"].adjusted(-5, -6, 5, 6).contains(pos):
+            return l, l["cle"], "case"
+        if z["menu"].adjusted(0, 0, 6, 0).contains(pos):
+            return l, l["cle"], "menu"
+        return l, l["cle"], None
+
+    # ---- événements
+    def eventFilter(self, obj, e):
+        if obj is not self.t:
+            return False
+        genre = e.type()
+        if genre == QEvent.Type.Paint:
+            self.t.paintEvent(e)                   # la peinture commune d'abord, puis la colonne par-dessus
+            self.peindre(e)
+            return True
+        if genre == QEvent.Type.MouseButtonPress and e.button() == Qt.MouseButton.LeftButton:
+            l, cle, zone = self.zone_a(e.position())
+            if zone is None:
+                return False
+            t = e.timestamp()
+            c0, z0, t0 = self._dernier
+            if c0 == cle and z0 == zone and 0 <= t - t0 < QGuiApplication.styleHints().mouseDoubleClickInterval():
+                self._dernier = (None, None, -1e12)       # 2e appui d'un double-clic : déjà traité (un 3e rejoue)
+                return True
+            self._dernier = (cle, zone, t)
+            self.t.setFocus()
+            if zone == "case":
+                self.page.basculer_case(cle)
+            else:
+                self.page.choisir(cle)
+                self.page.menu_discussion(cle, self._sous_ligne(l, e.position().x()))
+            return True
+        if genre == QEvent.Type.MouseButtonDblClick:
+            _l, _c, zone = self.zone_a(e.position())
+            return zone is not None
+        if genre == QEvent.Type.ContextMenu:
+            i = self.t.ligne_a(e.pos().y())
+            l = self.t.lignes[i] if i >= 0 else None
+            if l is not None and l.get("rc"):
+                self.page.choisir(l["cle"])
+                self.page.menu_discussion(l["cle"], self._sous_ligne(l, e.pos().x()))
+                return True
+            return False
+        if genre == QEvent.Type.KeyPress and self.t.selection is not None:
+            l = self.t.ligne(self.t.selection)
+            if l is None or not l.get("rc"):
+                return False
+            menu = e.key() == Qt.Key.Key_Menu or (e.key() == Qt.Key.Key_F10 and
+                                                  e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            if menu:
+                self.page.menu_discussion(l["cle"], self._sous_ligne(l, self.t.width() / 2))
+                return True
+            if e.key() == Qt.Key.Key_Space and e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.page.basculer_case(l["cle"])
+                return True
+        return False
+
+    def _sous_ligne(self, l, x):
+        """Point GLOBAL juste SOUS la ligne : le menu ne s'ouvre jamais sous le curseur (le 2e clic d'un double-clic
+        ne tombe pas sur une de ses actions)."""
+        i = self.t._index.get(l["cle"], -1)
+        y = self.t.y_de(i) + self.t.h_ligne + 2 if i >= 0 else 0
+        return self.t.mapToGlobal(QPoint(int(x), int(y)))
+
+    # ---- dessin
+    def peindre(self, e):
+        if not self.t.lignes or self.colonne() is None:
+            return
+        p = QPainter(self.t)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.setClipRect(QRectF(0, self.t.h_tete, self.t.largeur_utile(), self.t.height() - self.t.h_tete)
+                      .intersected(QRectF(e.rect())))
+        premier, dernier = self.t._visibles()
+        vif = theme.est_vif()
+        f = self.t.f
+        fm = QFontMetricsF(f)
+        p.setFont(f)
+        for i in range(premier, dernier):
+            l = self.t.lignes[i]
+            d = l.get("rc")
+            if not d:
+                continue
+            z = self.zones(i)
+            self._case(p, z["case"], d["coche"], d["actif"], vif)
+            p.setFont(f)
+            p.setPen(theme.c("eteint_txt" if l.get("gris") else d["ton"]))
+            p.drawText(z["texte"], int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                       fm.elidedText(d["texte"], Qt.TextElideMode.ElideRight, z["texte"].width()))
+            if d["epingle"]:
+                self._epingle(p, z["epingle"])
+            self._points(p, z["menu"], i == self.t.survol)
+        p.end()
+
+    @staticmethod
+    def _case(p, r, coche, actif, vif):
+        acc = theme.c("accent")
+        bord = theme.c("doux") if actif else theme.alpha(theme.c("doux"), .35)
+        p.save()
+        if vif:
+            p.setPen(QPen(acc if (coche and actif) else bord, 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(r.adjusted(1, 1, -1, -1))
+        else:
+            p.setPen(QPen(acc if coche else bord, 1.4))
+            p.setBrush(acc if (coche and actif) else (theme.alpha(acc, .35) if coche else Qt.BrushStyle.NoBrush))
+            p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 4, 4)
+        if coche:
+            coul = acc if vif else theme.couleur_css("#ffffff")
+            p.setPen(QPen(coul, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            c = r.center()
+            p.drawPolyline([QPointF(c.x() - 4, c.y()), QPointF(c.x() - 1, c.y() + 3), QPointF(c.x() + 4, c.y() - 3)])
+        p.restore()
+
+    @staticmethod
+    def _epingle(p, r):
+        """Épingle (punaise) : tête ronde et pointe, couleur d'accent ; dit « Toujours au démarrage »."""
+        p.save()
+        acc = theme.c("accent_txt")
+        p.setPen(QPen(acc, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setBrush(acc)
+        cx, haut = r.center().x(), r.top() + 1
+        tete = QPainterPath()
+        tete.addEllipse(QPointF(cx, haut + 4), 3.6, 3.6)
+        p.drawPath(tete)
+        p.drawLine(QPointF(cx - 5, haut + 8.5), QPointF(cx + 5, haut + 8.5))
+        p.drawLine(QPointF(cx, haut + 8.5), QPointF(cx, r.bottom() - 0.5))
+        p.restore()
+
+    @staticmethod
+    def _points(p, r, survol):
+        p.save()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.c("texte" if survol else "doux"))
+        c = r.center()
+        for dx in (-5, 0, 5):
+            p.drawEllipse(QPointF(c.x() + dx, c.y()), 1.6, 1.6)
+        p.restore()
+
+
 # ------------------------------------------------------------------ page
 class PageClaude(QWidget):
+    ouvrir_terminal = Signal(str, str)        # J23 : (session tmux lancée par le serveur, titre) -> onglet Terminal
+
     def __init__(self, etat, conf, parent=None, acces=None, horloge=time.time, ouvrir_lien=None):
         super().__init__(parent)
         self.etat = etat
@@ -379,6 +649,15 @@ class PageClaude(QWidget):
         self.selection = None
         self.t_demande = 0.0
         self._index = {}
+        # J23 : une seule source par état
+        self.coches = {}                     # session -> True, dans l'ordre des clics (cases cochées)
+        self.en_cours = {}                   # session -> "lancer" | "arreter" | "epingler" (demande en vol)
+        self.resultats = {}                  # session -> {"etat", "raison", "t"} (dernier résultat, R3)
+        self.epingles = {}                   # session -> {"v": bool, "t"} : réponse d'épingle pas encore relevée
+        self.arret_arme = None               # session dont l'arrêt attend « Confirmer » (une seule à la fois)
+        self.routes_absentes = False         # une route J23 a répondu 404 : relais ancien
+        self.message = ("", "doux")          # barre d'actions
+        self._menu = None                    # menu de ligne ouvert (un seul ; détruit à sa fermeture)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -398,11 +677,39 @@ class PageClaude(QWidget):
         o.addWidget(self.t_reprise_echecs, 1)
         o.addWidget(self.b_avancement)
         lay.addWidget(self.outils)
+        # J23 : barre d'actions (hauteur fixe, toujours là) : Lancer (N) · message (2 lignes réservées) · Confirmer /
+        # Annuler (place réservée, cachés hors confirmation d'arrêt ; jamais sous le menu d'une ligne)
+        self.actions = QWidget()
+        a = QHBoxLayout(self.actions)
+        a.setSpacing(10)
+        self.b_lancer = BoutonFixe("Lancer en Remote Control", ("Lancer en Remote Control (10)", "Lancement…"),
+                                   "primaire")
+        self.b_lancer.clicked.connect(self.lancer)
+        self.t_message = TexteBorne(2, "doux", 12.5)
+        self.b_confirmer = BoutonFixe("Confirmer", ("Confirmer",), "danger")
+        self.b_annuler = BoutonFixe("Annuler", ("Annuler",))
+        self.b_confirmer.clicked.connect(self.confirmer_arret)
+        self.b_annuler.clicked.connect(self.annuler_confirmation)
+        for b in (self.b_confirmer, self.b_annuler):
+            sp = b.sizePolicy()
+            sp.setRetainSizeWhenHidden(True)
+            b.setSizePolicy(sp)
+            b.hide()
+        a.addWidget(self.b_lancer, 0, Qt.AlignmentFlag.AlignVCenter)
+        a.addWidget(self.t_message, 1, Qt.AlignmentFlag.AlignVCenter)
+        a.addWidget(self.b_confirmer, 0, Qt.AlignmentFlag.AlignVCenter)
+        a.addWidget(self.b_annuler, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.actions.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        lay.addWidget(self.actions)
+        self._t_conf = QTimer(self)
+        self._t_conf.setSingleShot(True)
+        self._t_conf.timeout.connect(self.annuler_confirmation)
 
         g = cartes.Grille()
         self.carte_arbre = cartes.Carte("Discussions", "toutes, repliées")
         self.tableau = Tableau(COLONNES, arbre=True)
         self._geste = DeplierAuClic(self.tableau)
+        self._colonne_rc = ColonneServeur(self, self.tableau)      # J23 : après DeplierAuClic (consulté avant lui)
         self.tableau.minimum_lignes(6)
         self.tableau.vide = "Lecture des discussions…"
         self.tableau.choisi.connect(self.choisir)
@@ -440,10 +747,13 @@ class PageClaude(QWidget):
         theme.coller(self, self._theme)
         self._theme()
         self._montrer_totaux()
+        self._montrer_actions()
 
     def _theme(self, *_a):
         cote = theme.m("page_cote")
         self.outils.layout().setContentsMargins(cote, 0, cote, theme.m("grille_gap"))
+        self.actions.layout().setContentsMargins(cote, 0, cote, theme.m("grille_gap"))
+        self.actions.setFixedHeight(max(theme.m("bouton_h") + 4, self.t_message.height()) + theme.m("grille_gap"))
 
     def lien(self):
         return str((self.rep or {}).get("tableau") or AVANCEMENT)
@@ -460,6 +770,7 @@ class PageClaude(QWidget):
     def hideEvent(self, e):
         super().hideEvent(e)
         self._minuteur.stop()
+        self.annuler_confirmation()          # J23 : quitter l'onglet oublie la confirmation d'arrêt
 
     def partiel(self):
         return bool(((self.rep or {}).get("lecture") or {}).get("partiel"))
@@ -469,11 +780,18 @@ class PageClaude(QWidget):
             return
         periode = PERIODE_PARTIEL_S if (self.rep is None or self.partiel()) else PERIODE_S
         if self.horloge() - self.t_demande >= periode or self._a_ranger:
-            if self.acces.lire("/v3/claude", lambda c, d, e: self._recu(*en_dict(c, d, e)), cle="claude") is not None:
-                self.t_demande = self.horloge()
+            t0 = self.horloge()
+            if self.acces.lire("/v3/claude", lambda c, d, e: self._recu(*en_dict(c, d, e), t_envoi=t0),
+                               cle="claude") is not None:
+                self.t_demande = t0
+
+    def relire(self):
+        """Relecture tout de suite (après une action), si l'onglet est affiché."""
+        self.t_demande = -1e12
+        self.tic()
 
     # ---- réponses
-    def _recu(self, code, d):
+    def _recu(self, code, d, t_envoi=None):
         if code != 200 or not isinstance(d.get("projets"), list):
             self.erreur = d.get("erreur") or f"Réponse illisible ({code})."
             self._statut()
@@ -482,6 +800,7 @@ class PageClaude(QWidget):
                 self.tableau.definir([])
             return
         self.erreur = None
+        self._t_envoi = self.horloge() if t_envoi is None else t_envoi
         self.rep = d = borner(d)
         nouveau = construire(d)
         if self._a_ranger:
@@ -492,11 +811,13 @@ class PageClaude(QWidget):
         else:
             self.arbre = fusionner(self.arbre, nouveau, self.rangs)
         self._replis_defaut(self.arbre)
+        self._oublier_confirmes()
         self._montrer_arbre()
         self._montrer_totaux()
         self._statut()
         self._montrer_reprise()
         self._montrer_detail()
+        self._montrer_actions()
 
     def _replis_defaut(self, noeuds):
         """Première vue d'un élément : projets et agents dépliés ; discussions REPLIÉES (J22, n° 7), même ouvertes.
@@ -514,6 +835,469 @@ class PageClaude(QWidget):
         else:
             self.deplies.add(cle)
         self._montrer_arbre()
+
+    # ---- J23 : discussions, cases, actions
+    def _noeud(self, cle):
+        """Nœud (même grisé) de la clé, cherché dans tout l'arbre (les lignes repliées n'ont pas de ligne affichée)."""
+        pile = list(self.arbre)
+        while pile:
+            n = pile.pop()
+            if n["cle"] == cle:
+                return n
+            pile.extend(n["enfants"])
+        return None
+
+    def _discussion(self, cle):
+        n = self._noeud(cle)
+        return n if n is not None and n["genre"] == "discussion" else None
+
+    def _par_session(self):
+        res = {}
+        pile = list(self.arbre)
+        while pile:
+            n = pile.pop()
+            if n["genre"] == "discussion" and not n["gris"] and session_de(n["d"]):
+                res[session_de(n["d"])] = n
+            pile.extend(n["enfants"])
+        return res
+
+    def routes_ok(self):
+        """Vrai si le relais sait lancer (champ « lancee » présent) et qu'aucune route J23 n'a répondu 404."""
+        if self.routes_absentes or self.rep is None:
+            return False
+        return any("lancee" in d for p in self.rep.get("projets") or [] for d in p.get("discussions") or [])
+
+    def raison_lancer(self):
+        """None si le relais sait lancer maintenant ; sinon pourquoi : relais ancien, ou « lancer » = {"permis":
+        false, "raison"} de /v3/claude (relecture du lot S : griser AVANT le clic, pas attendre un 403)."""
+        if not self.routes_ok():
+            return RELAIS_ANCIEN
+        l = (self.rep or {}).get("lancer")
+        if isinstance(l, dict) and l.get("permis") is False:
+            r = str(l.get("raison") or "lancement indisponible sur le serveur")[:200]
+            return "Lancement impossible : " + r + ("" if r.endswith(".") else ".")
+        return None
+
+    def raison_case(self, n):
+        """None si la discussion peut être cochée (R1), sinon pourquoi (infobulle, barre d'actions)."""
+        if n is None or n["gris"]:
+            return "La discussion n'apparaît plus dans le dernier relevé."
+        if self.raison_lancer() is not None:
+            return self.raison_lancer()
+        s = session_de(n["d"])
+        if s is None:
+            return "Identifiant de session absent : impossible de la lancer."
+        if s in self.en_cours:
+            return "Une demande est en cours pour cette discussion."
+        e = etat_lancement(n["d"])
+        if e in ("serveur", "mort"):
+            return "Déjà lancée sur le serveur : une discussion n'est jamais lancée deux fois."
+        if e == "ailleurs":
+            return "Ouverte ailleurs (terminal web, PC) : une discussion n'est jamais lancée deux fois."
+        r = self.resultats.get(s)
+        if r and r["etat"] in ("lancee", "deja_lancee"):
+            return "Lancée à l'instant : en attente du prochain relevé."
+        return None
+
+    def basculer_case(self, cle):
+        n = self._discussion(cle)
+        s = session_de(n["d"]) if n is not None else None
+        if s is not None and s in self.coches:
+            del self.coches[s]
+            self.message = ("", "doux")
+        else:
+            r = self.raison_case(n)
+            if r is None and len(self.coches) >= MAX_LANCER:
+                r = f"{MAX_LANCER} discussions au plus par lancement."
+            if r is not None:
+                self.message = (r, "att_txt")
+            else:
+                self.coches[s] = True
+                self.resultats.pop(s, None)          # un nouveau choix efface l'ancien échec de la ligne
+                self.message = ("", "doux")
+        self._montrer_arbre()
+        self._montrer_actions()
+        return s is not None and s in self.coches
+
+    def cocher(self, session):
+        """Cocher par identifiant de session (tests, captures) ; rend vrai si la case est cochée."""
+        n = self._par_session().get(session)
+        if n is None:
+            return False
+        if session in self.coches:
+            return True
+        return self.basculer_case(n["cle"])
+
+    def lancer(self):
+        """« Lancer en Remote Control (N) » : UNE demande pour toutes les cases (1 à 10) ; rien si une demande est
+        déjà en vol, si une confirmation est ouverte ou si le relais ne sait pas lancer."""
+        if not self.coches or self.raison_lancer() is not None or self.arret_arme is not None \
+                or self.acces.en_vol("claude_lancer") or len(self.coches) > MAX_LANCER:
+            return None
+        sessions = list(self.coches)
+        n = self.acces.envoyer("/v3/claude/lancer", {"sessions": sessions},
+                               lambda c, d, e: self._lancer_recu(sessions, *en_dict(c, d, e)), cle="claude_lancer")
+        if n is None:
+            return None
+        for x in sessions:
+            self.en_cours[x] = "lancer"
+        self.message = (f"Lancement de {pluriel(len(sessions), 'discussion')} sur le serveur…", "doux")
+        self._montrer_arbre()
+        self._montrer_actions()
+        return n
+
+    def _heure(self):
+        return datetime.fromtimestamp(self.horloge()).strftime("%H:%M")
+
+    def _poser_resultat(self, session, etat, raison=""):
+        self.resultats[session] = {"etat": etat, "raison": str(raison or "")[:200], "t": self.horloge()}
+
+    def _lancer_recu(self, sessions, code, d):
+        # Toutes les cases de la demande sont décochées, quel que soit le résultat (lu sur chaque ligne) : le bouton
+        # redevient gris. Sinon, sur un réseau rapide, le 2e clic d'un double-clic relançait les échecs restés cochés
+        # (trouvé par test_lancer_double_clic_une_demande_resultats_sur_les_lignes). Relancer = recocher (un geste).
+        for x in sessions:
+            self.coches.pop(x, None)
+            if self.en_cours.get(x) == "lancer":
+                del self.en_cours[x]
+        res = []
+        if code == 200 and isinstance(d.get("resultats"), list):
+            vus = {}
+            for r in d["resultats"]:
+                if isinstance(r, dict) and r.get("session") in sessions:
+                    e = r.get("etat") if r.get("etat") in ("lancee", "deja_lancee", "echec") else "echec"
+                    vus[r["session"]] = (e, r.get("raison") or ("réponse illisible" if e == "echec" else ""))
+            for x in sessions:
+                e, raison = vus.get(x, ("echec", "pas de réponse du relais pour cette discussion"))
+                self._poser_resultat(x, e, raison)
+                res.append((e, raison))
+            self.message = (f"Lancement à {self._heure()} : {resume_resultats(res)}.",
+                            "danger_txt" if all(e == "echec" for e, _r in res) else
+                            ("att_txt" if any(e == "echec" for e, _r in res) else "ok_txt"))
+        else:
+            if code == 404:
+                self.routes_absentes = True
+                raison = "relais à mettre à jour"
+                self.message = (RELAIS_ANCIEN, "att_txt")
+            elif code == 0:
+                raison = "relais injoignable"
+                self.message = ("Relais injoignable : rien n'est sûr. Recoche et relance : une discussion déjà "
+                                "lancée ne le sera pas deux fois (réponse « déjà lancée »).", "danger_txt")
+            else:
+                raison = d.get("erreur") or f"refus du relais ({code})"
+                self.message = (f"Lancement refusé : {raison}", "danger_txt")
+            for x in sessions:
+                self._poser_resultat(x, "echec", raison)
+        self._montrer_arbre()
+        self._montrer_detail()
+        self._montrer_actions()
+        self.relire()
+
+    # ---- arrêter (R2 : confirmation ; R4 : seulement ce que le serveur a lancé)
+    def raison_arret(self, n):
+        if n is None or n["gris"]:
+            return "La discussion n'apparaît plus dans le dernier relevé."
+        if not self.routes_ok():
+            return RELAIS_ANCIEN
+        e = etat_lancement(n["d"])
+        s = session_de(n["d"])
+        if s is not None and s in self.en_cours:
+            return "Une demande est en cours pour cette discussion."
+        if e == "ailleurs":
+            return "Ouverte ailleurs (terminal web, PC) : pas arrêtable d'ici."
+        if e not in ("serveur", "mort") or s is None:
+            return "Pas lancée par le serveur : rien à arrêter."
+        return None
+
+    def demander_arret(self, cle):
+        n = self._discussion(cle)
+        r = self.raison_arret(n)
+        if r is not None:
+            self.message = (r, "att_txt")
+            self._montrer_actions()
+            return False
+        self.arret_arme = session_de(n["d"])
+        self._t_conf.start(CONFIRMATION_S * 1000)
+        t = str(n["d"].get("titre") or "discussion")
+        self.message = (f"Arrêter « {t} » sur le serveur ? Sa session tmux sera fermée (discussion reprenable).",
+                        "att_txt")
+        self._montrer_actions()
+        return True
+
+    def annuler_confirmation(self):
+        """Annuler, Échap (protocole du socle), minuteur de CONFIRMATION_S, onglet quitté ; vrai si annulée."""
+        if self.arret_arme is None:
+            return False
+        self.arret_arme = None
+        self._t_conf.stop()
+        self.message = ("", "doux")
+        self._montrer_actions()
+        return True
+
+    def confirmer_arret(self):
+        s = self.arret_arme
+        if s is None:
+            return None
+        self.arret_arme = None
+        self._t_conf.stop()
+        if self.acces.en_vol("claude_arreter"):
+            self.message = ("Un arrêt est déjà en cours.", "att_txt")
+            self._montrer_actions()
+            return None
+        n = self.acces.envoyer("/v3/claude/arreter", {"session": s, "confirme": True},
+                               lambda c, d, e: self._arret_recu(s, *en_dict(c, d, e)), cle="claude_arreter")
+        if n is not None:
+            self.en_cours[s] = "arreter"
+            self.message = ("Arrêt demandé…", "doux")
+        self._montrer_arbre()
+        self._montrer_actions()
+        return n
+
+    def _arret_recu(self, ses, code, d):
+        if self.en_cours.get(ses) == "arreter":
+            del self.en_cours[ses]
+        titre = self._titre_session(ses)
+        if code == 200:
+            self._poser_resultat(ses, "arretee")
+            self.message = (f"« {titre} » arrêtée à {self._heure()}.", "ok_txt")
+        else:
+            raison = {404: "pas lancée par le serveur (déjà arrêtée ?)", 409: "ouverte ailleurs : pas arrêtable d'ici",
+                      0: "relais injoignable"}.get(code) or d.get("erreur") or f"refus du relais ({code})"
+            if code in (400, 404, 409) and d.get("erreur"):
+                raison = d["erreur"]
+            self._poser_resultat(ses, "echec", raison)
+            self.message = (f"Arrêt de « {titre} » : échec ({raison}).", "danger_txt")
+        self._montrer_arbre()
+        self._montrer_detail()
+        self._montrer_actions()
+        self.relire()
+
+    def _titre_session(self, s):
+        n = self._par_session().get(s)
+        return str(n["d"].get("titre") or "discussion") if n is not None else "discussion"
+
+    # ---- toujours au démarrage (épingle)
+    def epinglee(self, n):
+        """État de l'épingle : celui que le relais vient de répondre (en attente du relevé), sinon le relevé."""
+        s = session_de(n["d"])
+        if s in self.epingles:
+            return self.epingles[s]["v"]
+        return n["d"].get("epinglee") is True
+
+    def raison_epingle(self, n):
+        """None si « Toujours au démarrage » peut basculer ; sinon pourquoi (maximum « epinglees_max » du relais)."""
+        s = session_de(n["d"]) if n is not None else None
+        if n is None or n["gris"] or s is None:
+            return "Discussion introuvable dans le dernier relevé."
+        if not self.routes_ok():
+            return RELAIS_ANCIEN
+        if s in self.en_cours:
+            return "Une demande est en cours pour cette discussion."
+        mx = (self.rep or {}).get("epinglees_max")
+        if not self.epinglee(n) and isinstance(mx, int) and not isinstance(mx, bool):
+            nb = sum(1 for x in self._par_session().values() if self.epinglee(x))
+            if nb >= mx:
+                return f"{mx} discussions épinglées au plus : en retirer une d'abord."
+        return None
+
+    def basculer_epingle(self, cle):
+        n = self._discussion(cle)
+        r = self.raison_epingle(n)
+        if r is not None:
+            self.message = (r, "att_txt")
+            self._montrer_actions()
+            return None
+        s = session_de(n["d"])
+        if self.acces.en_vol("claude_epingler"):
+            return None
+        voulu = not self.epinglee(n)
+        r = self.acces.envoyer("/v3/claude/epingler", {"session": s, "epinglee": voulu},
+                               lambda c, d, e: self._epingle_recue(s, voulu, *en_dict(c, d, e)), cle="claude_epingler")
+        if r is not None:
+            self.en_cours[s] = "epingler"
+            self._montrer_arbre()
+            self._montrer_actions()
+        return r
+
+    def _epingle_recue(self, ses, voulu, code, d):
+        if self.en_cours.get(ses) == "epingler":
+            del self.en_cours[ses]
+        titre = self._titre_session(ses)
+        if code == 200:
+            v = d.get("epinglee") if isinstance(d.get("epinglee"), bool) else voulu
+            self.epingles[ses] = {"v": v, "t": self.horloge()}
+            self.message = ((f"« {titre} » sera lancée à chaque démarrage du serveur." if v else
+                             f"« {titre} » ne sera plus lancée au démarrage."), "ok_txt")
+        else:
+            if code == 404 and not d.get("erreur", "").startswith("discussion"):
+                self.routes_absentes = True
+            raison = d.get("erreur") or ("relais injoignable" if code == 0 else f"refus du relais ({code})")
+            self.message = (f"« Toujours au démarrage » de « {titre} » : échec ({raison}).", "danger_txt")
+        self._montrer_arbre()
+        self._montrer_detail()
+        self._montrer_actions()
+        self.relire()
+
+    # ---- ouvrir dans le Terminal
+    def ouvrir_dans_terminal(self, cle):
+        n = self._discussion(cle)
+        nom = tmux_de(n["d"]) if n is not None and not n["gris"] else None
+        if nom is None:
+            self.message = ("Seule une discussion lancée par le serveur s'ouvre dans le Terminal.", "att_txt")
+            self._montrer_actions()
+            return False
+        self.message = (f"Ouverture de « {n['d'].get('titre') or nom} » dans le Terminal…", "doux")
+        self._montrer_actions()
+        self.ouvrir_terminal.emit(nom, str(n["d"].get("titre") or ""))
+        return True
+
+    def resultat_terminal(self, ok, texte):
+        """Réponse de l'onglet Terminal (fenetre.py) : toujours un message (R3)."""
+        self.message = (texte, "doux" if ok else "danger_txt")
+        self._montrer_actions()
+
+    # ---- menu d'une ligne (« ⋯ », clic droit, touche Menu)
+    def menu_discussion(self, cle, pos=None):
+        """Menu de la discussion : Ouvrir dans le Terminal · Toujours au démarrage · Arrêter… Chaque action grisée
+        porte sa raison en infobulle. Ouvert SOUS la ligne (jamais sous le curseur). Rend le QMenu."""
+        n = self._discussion(cle)
+        if n is None:
+            return None
+        if self._menu is not None:
+            try:
+                self._menu.close()                  # un seul menu à la fois (détruit à sa fermeture)
+            except RuntimeError:
+                pass
+        m = QMenu(self)
+        m.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        m.destroyed.connect(lambda *_a, m_=m: setattr(self, "_menu", None) if self._menu is m_ else None)
+        m.setToolTipsVisible(True)
+        titre = str(n["d"].get("titre") or "discussion")
+        tete = m.addAction(titre if len(titre) <= 60 else titre[:59] + "…")
+        tete.setEnabled(False)
+        m.addSeparator()
+        nom = tmux_de(n["d"]) if not n["gris"] else None
+        a = m.addAction("Ouvrir dans le Terminal", lambda: self.ouvrir_dans_terminal(cle))
+        a.setEnabled(nom is not None)
+        a.setToolTip(f"Rattacher la session tmux {nom}" if nom else
+                     "Seule une discussion lancée par le serveur s'ouvre dans le Terminal.")
+        a = m.addAction("Toujours au démarrage", lambda: self.basculer_epingle(cle))
+        a.setCheckable(True)
+        a.setChecked(self.epinglee(n))
+        r = self.raison_epingle(n)
+        a.setEnabled(r is None)
+        a.setToolTip(r or "Lancée à chaque démarrage du serveur (épingle)")
+        m.addSeparator()
+        r = self.raison_arret(n)
+        a = m.addAction("Arrêter…", lambda: self.demander_arret(cle))
+        a.setEnabled(r is None)
+        a.setToolTip(r or "Fermer sa session tmux sur le serveur (confirmation demandée)")
+        self._menu = m
+        if pos is not None:
+            m.popup(pos)
+        return m
+
+    # ---- résultats gardés jusqu'à la confirmation du relais
+    def _oublier_confirmes(self):
+        """Un résultat réussi disparaît quand un relevé DEMANDÉ APRÈS lui le confirme (le relais garde sa réponse
+        10 s), ou au bout de GARDE_RESULTAT_S ; un échec reste jusqu'à la prochaine action sur la ligne. Les cases qui
+        ne peuvent plus être cochées (lancée ailleurs entre-temps) sont décochées (R1)."""
+        par = self._par_session()
+        maintenant = self.horloge()
+        for s, r in list(self.resultats.items()):
+            n = par.get(s)
+            vieux = maintenant - r["t"] > GARDE_RESULTAT_S
+            apres = self._t_envoi >= r["t"]
+            e = etat_lancement(n["d"]) if n is not None else None
+            confirme = n is not None and apres and (
+                (r["etat"] in ("lancee", "deja_lancee") and e in ("serveur", "mort", "ailleurs"))
+                or (r["etat"] == "arretee" and e == "arretee"))
+            if r["etat"] != "echec" and (confirme or vieux or n is None):
+                del self.resultats[s]
+        for s, r in list(self.epingles.items()):
+            n = par.get(s)
+            if n is None or maintenant - r["t"] > GARDE_RESULTAT_S or (
+                    self._t_envoi >= r["t"] and n["d"].get("epinglee") is r["v"]):
+                del self.epingles[s]
+        for s in list(self.coches):
+            if self.raison_case(par.get(s)) is not None:
+                del self.coches[s]
+
+    def _rc(self, n):
+        """Données de la colonne Remote Control d'une ligne de discussion (ColonneServeur les dessine)."""
+        d = n["d"]
+        ses = session_de(d)
+        e = etat_lancement(d)
+        texte, ton = TEXTES_LANCEMENT.get(e, TEXTES_LANCEMENT[None])
+        bulle = {"serveur": f"Lancée par le serveur en Remote Control (tmux {tmux_de(d) or '?'}).",
+                 "mort": f"Lancée par le serveur, mais claude s'est arrêté en erreur (tmux {tmux_de(d) or '?'}) : "
+                         "« Ouvrir dans le Terminal » montre son message, « Arrêter » ferme la session.",
+                 "ailleurs": "Ouverte ailleurs (terminal web, PC) : ni lançable ni arrêtable d'ici.",
+                 "arretee": "Pas lancée : cocher la case puis « Lancer en Remote Control »."}.get(e, RELAIS_ANCIEN)
+        r = self.resultats.get(ses) if ses else None
+        if ses in self.en_cours:
+            texte, ton = EN_COURS[self.en_cours[ses]], "doux"
+        elif r is not None and r["etat"] in TEXTES_RESULTAT:
+            texte, ton = TEXTES_RESULTAT[r["etat"]]
+            if r["etat"] == "echec":
+                texte = f"échec : {r['raison']}" if r["raison"] else "échec"
+                bulle = f"Dernière action : échec ({r['raison'] or 'raison inconnue'})."
+            else:
+                bulle = f"Dernière action : {texte} (en attente du prochain relevé)."
+        raison = self.raison_case(n)
+        coche = ses is not None and ses in self.coches
+        epingle = self.epinglee(n)
+        bulle = ("Case : " + ("cochée, pour « Lancer en Remote Control »" if coche else
+                              (raison or "cocher pour lancer en Remote Control")) + "\n" + bulle
+                 + ("\nToujours au démarrage (épinglée)." if epingle else "") + "\n« ⋯ » ou clic droit : actions.")
+        return {"coche": coche, "actif": raison is None or coche, "texte": texte, "ton": ton, "epingle": epingle}, bulle
+
+    def _montrer_actions(self):
+        """Barre d'actions : bouton Lancer (N), message (R3), Confirmer / Annuler dans leur place réservée."""
+        n = len(self.coches)
+        en_vol = self.acces.en_vol("claude_lancer")
+        texte = "Lancement…" if en_vol else (f"Lancer en Remote Control ({n})" if n else "Lancer en Remote Control")
+        if self.b_lancer.texte != texte:
+            self.b_lancer.definir_texte(texte)
+        if self.rep is None:
+            r = "Lecture des discussions…"
+        elif self.raison_lancer() is not None:
+            r = self.raison_lancer()
+        elif en_vol:
+            r = "Lancement en cours."
+        elif self.arret_arme is not None:
+            r = "Une confirmation d'arrêt est ouverte."
+        elif not n:
+            r = "Coche une ou plusieurs discussions arrêtées (10 au plus)."
+        else:
+            r = None
+        actif = r is None
+        voulu = "primaire" if actif else ""
+        if (self.b_lancer.property("genre") or "") != voulu:
+            self.b_lancer.setProperty("genre", voulu)
+            self.b_lancer.definir_texte(self.b_lancer.texte)
+        if self.b_lancer.isEnabled() != actif:
+            self.b_lancer.setEnabled(actif)
+        bulle = r or f"Lancer {pluriel(n, 'discussion')} en Remote Control sur le serveur"
+        if self.b_lancer.toolTip() != bulle:
+            self.b_lancer.setToolTip(bulle)
+        ouvert = self.arret_arme is not None
+        for b in (self.b_confirmer, self.b_annuler):
+            if b.isHidden() == ouvert:
+                b.setVisible(ouvert)
+        t, role = self.message
+        if not t:
+            if self.rep is not None and self.raison_lancer() is not None:
+                t, role = self.raison_lancer(), "att_txt"
+            elif n:
+                t, role = (f"{pluriel(n, 'discussion cochée', 'discussions cochées')} : « Lancer en Remote Control » "
+                           "les ouvre sur le serveur (claude --remote-control dans tmux).", "doux")
+            else:
+                t, role = ("Coche des discussions pour les lancer en Remote Control sur le serveur ; « ⋯ » ou clic "
+                           "droit sur une ligne : ouvrir, toujours au démarrage, arrêter.", "discret")
+        if self.t_message.text() != t:
+            self.t_message.setText(t)
+        self.t_message.definir_role(role)
 
     # ---- affichage
     def _montrer_reprise(self):
@@ -534,8 +1318,11 @@ class PageClaude(QWidget):
         else:
             nd = sum(len(p.get("discussions") or []) for p in self.rep.get("projets") or [])
             viv = sum(1 for p in self.rep.get("projets") or [] for d in p.get("discussions") or [] if d.get("vivante"))
+            srv = sum(1 for p in self.rep.get("projets") or [] for d in p.get("discussions") or []
+                      if etat_lancement(d) in ("serveur", "mort"))
             t = (f"{nd} discussion{'s' if nd > 1 else ''} · {viv} ouverte{'s' if viv > 1 else ''}"
-                 f" · relevé à {heure_iso(self.rep.get('heure'))}")
+                 + (f" · {srv} sur le serveur" if srv else "")
+                 + f" · relevé à {heure_iso(self.rep.get('heure'))}")
             if self.partiel():
                 t += " · lecture des journaux en cours"
             r = "doux"
@@ -565,6 +1352,8 @@ class PageClaude(QWidget):
                    "tokens": "—" if d.get("hors_fenetre") and d.get("tokens") is None
                    else tokens_txt(d.get("tokens"), partiel)}
             tons["etat"] = ton
+            rc, bulle_rc = self._rc(n)              # J23 : colonne Remote Control (dessinée par ColonneServeur)
+            cel["_rc"] = "|".join(str(v) for v in (rc["coche"], rc["actif"], rc["texte"], rc["ton"], rc["epingle"]))
         elif g == "agent":
             et, ton = ETATS_AGENT.get(d.get("etat"), (str(d.get("etat") or "—"), "doux"))
             cel = {"nom": f"{d.get('description') or 'agent'}", "etat": et,
@@ -581,9 +1370,13 @@ class PageClaude(QWidget):
             tons["tokens"] = "discret"
         elif isinstance(cel.get("tokens"), str) and cel["tokens"].startswith("≈"):
             tons["tokens"] = "att_txt"
-        return {"cle": n["cle"], "cellules": cel, "tons": tons, "niveau": niveau, "enfants": bool(n["enfants"]),
-                "deplie": n["cle"] in self.deplies, "gris": n["gris"], "fort": g in ("projet", "autres"),
-                "bulles": {"nom": bulle or cel.get("nom", "")}}
+        ligne = {"cle": n["cle"], "cellules": cel, "tons": tons, "niveau": niveau, "enfants": bool(n["enfants"]),
+                 "deplie": n["cle"] in self.deplies, "gris": n["gris"], "fort": g in ("projet", "autres"),
+                 "bulles": {"nom": bulle or cel.get("nom", "")}}
+        if g == "discussion":
+            ligne["rc"] = rc
+            ligne["bulles"]["rc"] = bulle_rc
+        return ligne
 
     def lignes(self):
         """Lignes de l'arbre, fabriquées seulement quand elles sont peintes ou lues (J6, D3 : 300 projets × 300
@@ -665,6 +1458,7 @@ class PageClaude(QWidget):
                     tp = tokens_txt(d.get("tokens_principal"), partiel)
                     ta = tokens_txt(d.get("tokens_agents"), partiel)
                     lignes.append(f"Session principale {tp} · agents {ta}")
+                lignes.insert(1, self._detail_rc(n))         # J23 : lancement en Remote Control (visible d'abord)
             elif g == "agent":
                 titre = str(d.get("description") or "agent")
                 et = ETATS_AGENT.get(d.get("etat"), (str(d.get("etat") or "—"), ""))[0]
@@ -691,6 +1485,20 @@ class PageClaude(QWidget):
         for i, t in enumerate(self.detail_lignes):
             t.setText(lignes[i] if i < len(lignes) else "")
             t.setVisible(i < len(lignes))
+
+    def _detail_rc(self, n):
+        e = etat_lancement(n["d"])
+        if e is None:
+            return "Remote Control : " + RELAIS_ANCIEN
+        t = {"serveur": f"lancée par le serveur (tmux {tmux_de(n['d']) or '?'})",
+             "mort": f"lancée par le serveur, claude arrêté en erreur (tmux {tmux_de(n['d']) or '?'})",
+             "ailleurs": "ouverte ailleurs (pas arrêtable d'ici)", "arretee": "pas lancée"}[e]
+        t = "Remote Control : " + t + (" · toujours au démarrage" if self.epinglee(n) else "")
+        r = self.resultats.get(session_de(n["d"]))
+        if r is not None:
+            t += f" · dernière action : {TEXTES_RESULTAT.get(r['etat'], (r['etat'],))[0]}" + (
+                f" ({r['raison']})" if r["raison"] else "")
+        return t
 
     def _tokens_detail(self, t, partiel):
         if not isinstance(t, dict) or t.get("total") is None:

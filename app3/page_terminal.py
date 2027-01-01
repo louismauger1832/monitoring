@@ -23,8 +23,10 @@ from .terminal.sessions import sessions
 from .terminal.vue import Vue, police_mono
 from .ui import cartes, theme
 
-AIDE = ("Clic droit : copier / coller · Ctrl+Maj+C / Ctrl+V · Maj+Page haut : historique · Ctrl+Maj+T : onglet · "
-        "Ctrl+Page haut / bas : voisin · double-clic sur un nom : renommer")
+# J23 : le clic droit copie / colle ; Ctrl+Maj+C / Ctrl+V et Maj+Page haut (historique, comme la molette) marchent
+# toujours, retirés de la ligne pour qu'elle tienne entière en vif à 1366 px (test_terminal.py::test_aide_entiere_en_vif)
+AIDE = ("Clic droit : copie la sélection, sinon colle · Maj+clic droit : menu · Ctrl+Maj+T : onglet · "
+        "Ctrl+Page haut/bas : voisin · double-clic sur un onglet : renommer")
 
 
 class _Retour(QObject):
@@ -408,6 +410,29 @@ class PageTerminal(QWidget):
         s.connecter()
         self.vue.setFocus()
         return True
+
+    def ouvrir_depuis_ailleurs(self, nom, titre=""):
+        """J23 : entrée pour un autre onglet de l'appli (Claude › « Ouvrir dans le Terminal ») : rattacher la session
+        tmux `nom`, lancée par le serveur, dans un onglet. Déjà dans un onglet : on y va (jamais deux onglets sur la
+        même session). Sinon un onglet neuf qui se CONNECTE lui-même puis se rattache (rien d'autre n'est demandé :
+        le geste de Louis est explicite et la session vient du serveur, pas d'un autre PC).
+        Rend (vrai, message) ; (faux, raison) si rien n'a été fait."""
+        if not isinstance(nom, str) or not nom.startswith(terminal_ssh.PREFIXE_TMUX):
+            return False, "Nom de session tmux invalide."
+        deja = next((x for x in self.gestion.liste if x.nom_tmux == nom), None)
+        if deja is not None:
+            self.gestion.choisir(deja)
+            if not deja.ouverte and not deja.occupee:
+                self.connecter()                 # onglet déjà là mais déconnecté : il se reconnecte (même session)
+            self.vue.setFocus()
+            return True, "Session déjà dans un onglet."
+        if self.barre.pleine():
+            return False, "Trop d'onglets ouverts dans le Terminal : ferme-en un."
+        s = self.gestion.nouvelle(self.cible(), titre=titre or "", nom_tmux=nom)
+        s.redimensionner(*self.vue.colonnes_lignes())
+        s.connecter()
+        self.vue.setFocus()
+        return True, "Connexion puis rattachement…"
 
     def arreter_session_serveur(self, info, rappel):
         t = self._transport()
