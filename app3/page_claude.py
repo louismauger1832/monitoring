@@ -924,7 +924,6 @@ class PageClaude(QWidget):
         if not self._minuteur.isActive():
             self._minuteur.start()
             self.tic()
-            self.lire_corbeille()
 
     def hideEvent(self, e):
         super().hideEvent(e)
@@ -982,6 +981,8 @@ class PageClaude(QWidget):
         self._montrer_reprise()
         self._montrer_detail()
         self._montrer_actions()
+        if self.corbeille is None and self.corbeille_erreur != SUPPR_ANCIEN:
+            self.lire_corbeille()                # 3.4 : une fois au 1er relevé réussi, puis après chaque action
 
     def _replis_defaut(self, noeuds):
         """Première vue d'un élément : projets et agents dépliés ; discussions REPLIÉES (J22, n° 7), même ouvertes.
