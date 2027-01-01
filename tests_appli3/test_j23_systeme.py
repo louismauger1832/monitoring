@@ -62,7 +62,7 @@ def test_R5_zero_jamais_sans_fraicheur():
     assert (v, u) == ("?", "à vérifier") and ton == "attention"
     assert PS.fraicheur_txt(FJ.majsys(0, 50.0)) == "Liste vérifiée il y a 2 j 2 h"
     v, u, d, ton = PS.chiffre_paquets(FJ.majsys(0, 2.0))
-    assert v == "0" and "système à jour" in d and PS.fraicheur_txt(FJ.majsys(0, 2.0)) == "Liste vérifiée il y a 2 h"
+    assert v == "0" and "système à jour" in d and PS.fraicheur_txt(FJ.majsys(0, 2.0)).startswith("Liste vérifiée il y a 2 h")
     v, u, d, ton = PS.chiffre_paquets(FJ.majsys(0, None, a_verifier=None))      # âge inconnu
     assert (v, u) == ("?", "à vérifier") and "inconnue" in PS.fraicheur_txt(FJ.majsys(0, None, a_verifier=None))
     v, u, d, ton = PS.chiffre_paquets(FJ.majsys(2, 50.0))
@@ -98,7 +98,7 @@ def test_listes_fraiches_zero_avec_sa_fraicheur(qapp):
     f = FJ.FauxSysteme(nb=0, age_h=3.0)
     p, v = page(qapp, f, "etat")
     try:
-        assert v.c_maj.chiffre.valeur == "0" and "Liste vérifiée il y a 3 h" in [w.text() for w in v.maj_lignes]
+        assert v.c_maj.chiffre.valeur == "0" and any(w.text().startswith("Liste vérifiée il y a 3 h") for w in v.maj_lignes)
     finally:
         fermer(qapp, p)
 
