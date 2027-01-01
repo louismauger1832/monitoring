@@ -8,6 +8,12 @@ zéro quand on change d'onglet. Repeinte : seulement les lignes touchées (ecran
 Raccourcis gardés par la vue : Ctrl+Maj+T nouvel onglet, Ctrl+Maj+W fermer, Ctrl+Page haut / bas onglet voisin,
 Ctrl+Tab sortir du terminal, Ctrl+Maj+C / Ctrl+C (avec sélection) copier, Ctrl+V / Maj+Inser coller, Maj+Page haut /
 bas historique. Tout le reste va au shell (Tab compris). Ctrl+1…0 restent les onglets de la fenêtre (barre).
+J23 (01/01/2027, demande de Louis) : clic droit = copier s'il y a une sélection (puis elle s'efface), sinon coller
+directement, comme le terminal de Windows ; Maj + clic droit = le menu (Copier, Coller, Effacer l'écran).
+  Règles : le collage passe par coller() (même chemin que Ctrl+V : collage encadré, marques retirées) ; un
+  double clic droit = UN geste (sinon « copier » puis « coller » au même endroit, ou un collage en double) : le 2e
+  appui d'un double-clic est reconnu à l'heure de l'événement (même bouton, moins que l'intervalle de double-clic du
+  système), aucun minuteur ; le double-clic gauche seul sélectionne un mot.
 """
 import time
 
@@ -68,6 +74,7 @@ class Vue(QWidget):
         self.decalage = 0                     # lignes d'historique remontées (0 = bas)
         self.selection = None                 # ((ligne, col), (ligne, col)) en coordonnées « totales »
         self._sel_debut = None
+        self._appui_droit = -1e12             # heure (ms, événement) du dernier appui droit traité (J23)
         self.curseur_visible = True
         self.images = 0                       # nombre de repeintes (tests)
         self._curseur_peint = None            # (x, y) du curseur peint en dernier
@@ -533,7 +540,15 @@ class Vue(QWidget):
                 self.selection = None
                 self.update()
         elif e.button() == Qt.MouseButton.RightButton:
-            self._menu(e.globalPosition().toPoint())
+            t = e.timestamp()
+            deuxieme = 0 <= t - self._appui_droit < QGuiApplication.styleHints().mouseDoubleClickInterval()
+            self._appui_droit = -1e12 if deuxieme else t      # un 3e appui rapide est un nouveau geste
+            if deuxieme:
+                return                                        # 2e appui d'un double clic droit : déjà traité
+            if e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self._menu(e.globalPosition().toPoint())
+            else:
+                self.clic_droit()
 
     def mouseMoveEvent(self, e):
         if self._sel_debut is not None and e.buttons() & Qt.MouseButton.LeftButton:
@@ -546,8 +561,8 @@ class Vue(QWidget):
         self._sel_debut = None
 
     def mouseDoubleClickEvent(self, e):
-        """Double-clic : sélectionne le mot (adresse, chemin…)."""
-        if self._ecran() is None:
+        """Double-clic (gauche) : sélectionne le mot (adresse, chemin…). Le double clic droit ne fait rien de plus."""
+        if self._ecran() is None or e.button() != Qt.MouseButton.LeftButton:
             return
         n, x = self._case(e.position())
         ligne = self._ligne_totale(n)
@@ -575,6 +590,20 @@ class Vue(QWidget):
             b = c1 if n == l1 else len(ligne) - 1
             morceaux.append("".join(c.data for c in ligne[a:b + 1]).rstrip())
         return "\n".join(morceaux)
+
+    def clic_droit(self):
+        """J23 : copier la sélection (puis l'effacer) s'il y en a une, sinon coller (comme Ctrl+V). Rend le geste fait :
+        « copie », « collage » ou "" (rien à coller, session fermée)."""
+        if self.selection is not None:
+            self.copier()
+            self.selection = None
+            self.update()
+            return "copie"
+        s = self.session
+        if s is None or not s.ouverte or not QGuiApplication.clipboard().text():
+            return ""
+        self.coller()
+        return "collage"
 
     def copier(self):
         txt = self.texte_selection()
@@ -609,6 +638,10 @@ class Vue(QWidget):
         self.update()
 
     def _menu(self, pos):
+        self.menu().exec(pos)
+
+    def menu(self):
+        """Menu de Maj + clic droit (J23 : construit à part pour être essayé sans exec)."""
         m = QMenu(self)
         a = m.addAction("Copier", self.copier)
         a.setEnabled(self.selection is not None)
@@ -616,4 +649,4 @@ class Vue(QWidget):
         a.setEnabled(self.session is not None and self.session.ouverte and bool(QGuiApplication.clipboard().text()))
         m.addSeparator()
         m.addAction("Effacer l'écran", self.effacer)
-        m.exec(pos)
+        return m

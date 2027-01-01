@@ -200,10 +200,21 @@ class Fenetre(Cadre):
             self.pages[o.cle] = p
             self.ajouter_page(o.cle, p, sous_titre(o.cle), getattr(p, "droite", None))
 
+        # J23 : Claude › « Ouvrir dans le Terminal » : le Terminal rattache la session tmux lancée par le serveur, puis
+        # l'onglet Terminal est montré (par Cadre.aller, seul endroit qui change l'onglet) ; sinon la raison reste
+        # affichée dans l'onglet Claude (R3)
+        self.pages["claude"].ouvrir_terminal.connect(self.ouvrir_dans_terminal)
         self.bandeau = Bandeau(self.etat, self.reessayer, self)
         self.etat.connexion_change.connect(self._etat_barre)
         self.etat.change.connect(self._sur_donnees)
         self._etat_barre()
+
+    def ouvrir_dans_terminal(self, nom_tmux, titre):
+        ok, texte = self.pages["terminal"].ouvrir_depuis_ailleurs(nom_tmux, titre)
+        self.pages["claude"].resultat_terminal(ok, texte if not ok else f"« {titre or nom_tmux} » : {texte}")
+        if ok:
+            self.aller("terminal")
+        return ok
 
     def _etat_barre(self):
         e = self.etat.connexion

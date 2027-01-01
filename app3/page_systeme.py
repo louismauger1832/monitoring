@@ -104,7 +104,11 @@ ACTIONS = {"maj": ("Mettre à jour les paquets", "Lancer la mise à jour des paq
                           "environ 1 minute ; les discussions Claude ouvertes seront reprises automatiquement.",
                           "Redémarrage demandé"),
            "eteindre": ("Éteindre le serveur", "Éteindre le serveur maintenant ? Pour le rallumer, il faudra appuyer "
-                        "sur le bouton du PC (aucun allumage à distance possible).", "Extinction demandée")}
+                        "sur le bouton du PC (aucun allumage à distance possible).", "Extinction demandée"),
+           # J23 : relire la liste des paquets (apt-get update seul, rien n'est installé) ; sans confirmation (R2 :
+           # seul Arrêter en demande une) : un clic = une demande, bouton grisé jusqu'à la fin du suivi
+           "verifier": ("Vérifier maintenant", "", "Vérification lancée")}
+VERIF_MAX_S = 600              # J23 : suivi de « Vérifier maintenant » abandonné (avec un message) après 10 min
 N_APPLIS = 3                   # J7 : emplacements de la vue Applis ; identifiants et noms viennent du relais (/v3/applis)
 MAX_APPLIS = N_APPLIS          # J7 : jamais de carte créée par une réponse (géante : les suivantes sont comptées, pas affichées)
 
@@ -174,6 +178,52 @@ def sans_parentheses(t):
 def texte_paquet(p):
     v = f"{p.get('depuis') or '?'} → {p.get('version') or '?'}"
     return f"{p.get('nom') or '?'} · {v}" + (" · sécurité" if p.get("securite") else "")
+
+
+# ------------------------------------------------------------------ J23 : fraîcheur des listes de paquets (R5)
+LISTES_VIEILLES_H = 36          # R5 : listes apt plus vieilles que ça -> « à vérifier », jamais « 0 »
+
+
+def age_listes_h(m):
+    """Âge (heures) des listes apt selon le relais (« listes_age_h »), ou None s'il est inconnu."""
+    a = (m or {}).get("listes_age_h") if isinstance(m, dict) else None
+    return float(a) if isinstance(a, (int, float)) and not isinstance(a, bool) and a >= 0 else None
+
+
+def a_verifier(m):
+    """R5 : vrai si le nombre de paquets n'est pas sûr. « a_verifier » du relais s'il l'envoie (lot S), sinon
+    calculé ici de la même façon (âge inconnu ou plus de 36 h)."""
+    if not isinstance(m, dict):
+        return True
+    if isinstance(m.get("a_verifier"), bool):
+        return m["a_verifier"]
+    a = age_listes_h(m)
+    return a is None or a > LISTES_VIEILLES_H
+
+
+def fraicheur_txt(m):
+    """« Liste vérifiée il y a 3 h » (âge des listes apt) ; « Fraîcheur de la liste inconnue » sinon."""
+    a = age_listes_h(m)
+    if a is None:
+        return "Fraîcheur de la liste inconnue"
+    return "Liste vérifiée à l'instant" if a * 3600 < 60 else "Liste vérifiée " + il_y_a(a * 3600)
+
+
+def chiffre_paquets(m):
+    """(grand chiffre, unité, détail, ton) de la carte des paquets. R5 : pas de « 0 » quand les listes sont trop
+    vieilles (« ? à vérifier ») ; la fraîcheur (fraicheur_txt) est une ligne de la MÊME carte, toujours montrée.
+    Textes courts : en police à chasse fixe, un grand chiffre ou un détail long élargissait la carte et faisait
+    couper les cartes voisines (test_corrections_C3, 960 × 600)."""
+    nb = m.get("nb") if isinstance(m, dict) else None
+    if not isinstance(nb, int) or isinstance(nb, bool):
+        return "?", "", "nombre inconnu", None
+    if a_verifier(m):
+        if nb == 0:
+            return "?", "à vérifier", "liste trop vieille", "attention"
+        return str(nb), "paquet" + ("s" if nb > 1 else ""), "au moins · à vérifier", "attention"
+    nbs = m.get("nb_securite") or 0
+    detail = ((f"dont {nombre(nbs)} de sécurité" if nbs else "aucune de sécurité") if nb else "système à jour")
+    return str(nb), "paquet" + ("s" if nb > 1 else ""), detail, "attention" if nbs else ("ok" if nb == 0 else None)
 
 
 def detail_gardien(g):
@@ -668,18 +718,10 @@ class VueEtat(Vue):
             self.c_maj.definir("?", "", f"lecture impossible : {err}", "danger")
             self._lignes(self.maj_lignes, [])
             return
-        nb, nbs = m.get("nb"), m.get("nb_securite") or 0
-        if isinstance(nb, int):
-            detail = (f"dont {nombre(nbs)} de sécurité" if nbs else "aucune de sécurité") if nb else "système à jour"
-        else:
-            detail = "nombre inconnu"
-        ton = "attention" if nbs else ("ok" if nb == 0 else None)
-        self.c_maj.definir(str(nb if isinstance(nb, int) else "?"), "paquet" + ("s" if (nb or 0) > 1 else ""),
-                           detail, ton)
+        self.c_maj.definir(*chiffre_paquets(m))          # J23 (R5) : jamais « 0 » sans sa fraîcheur
         tete = ["Redémarrage requis"] if (m.get("redemarrage") or {}).get("requis") \
             else []
-        v = iso(m.get("verifie"))
-        fin = f"Faite le {date_txt(m.get('derniere_maj'))[:5]}" + (f" · vue à {datetime.fromtimestamp(v):%H:%M}" if v else "")
+        fin = fraicheur_txt(m)            # R5 : la fraîcheur de la liste, toujours (toujours la dernière ligne)
         place = (3 if theme.compact() else len(self.maj_lignes)) - len(tete) - 1
         paquets = sorted(m.get("paquets") or [], key=lambda p: (not p.get("securite"), str(p.get("nom"))))
         if len(paquets) > place:
@@ -1569,7 +1611,11 @@ def lire_actions(d):
             "raison": str(a.get("message") or ""), "journal": journal_de(a.get("dernier_journal")),
             "journal_info": info_journal(maj),
             "echec": bool(maj and not a.get("maj_en_cours") and code_entier(code) and code != 0),
-            "permis": permis}
+            "permis": permis,
+            # J23 (lot S) : vérification (apt-get update seul) : en cours (None si le relais ne le dit pas) et son
+            # dernier résultat {"en_cours", "debut", "fin", "code", "etape"} | None (même forme que « maj »)
+            "verif_en_cours": a["verifier_en_cours"] if isinstance(a.get("verifier_en_cours"), bool) else None,
+            "verif": a.get("verifier") if isinstance(a.get("verifier"), dict) else None}
 
 
 def code_entier(c):
@@ -1618,6 +1664,10 @@ def raison_action(actions, action, en_ligne=True):
         return "Serveur injoignable pour l'instant."
     if actions is None:
         return "Le relais ne propose pas encore ces actions (relais à mettre à jour)."
+    if action == "verifier" and (actions.get("permis") is None or "verifier" not in actions["permis"]):
+        # J23 : relais ou programme root sans le mot « verifier » (routes absentes : 404 / 503)
+        return ("Le programme root du serveur ne connaît pas encore « verifier » : à réinstaller "
+                "(jalons/J23_lancer_claude/installer_root.md).")
     p = (actions.get("permis") or {}).get(action) if actions.get("permis") is not None else None
     if actions.get("permis") is not None:
         if p is not None and p["permis"]:
@@ -1649,6 +1699,10 @@ class VueMaintenance(Vue):
         self.armee = None               # action dont la confirmation est ouverte (une seule à la fois)
         self.suivi = None               # {"action", "t", "injoignable": bool} après un 202 (règle 8)
         self.message = ("", "doux")
+        # J23 : « Vérifier maintenant » (apt-get update seul), suivi à part de la mise à jour et de l'alimentation
+        self.suivi_verif = None         # {"t": heure du clic} après un 202, jusqu'à des listes plus neuves que le clic
+        self.verif_refus = None         # raison après un 404 / 503 (programme root sans « verifier ») : bouton grisé
+        self.message_verif = ("", "doux")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         g = cartes.Grille()
@@ -1665,8 +1719,13 @@ class VueMaintenance(Vue):
         self.b_maj = BoutonFixe("Mettre à jour", ("Mettre à jour (888 paquets)", "Mise à jour en cours…"), "primaire")
         self.b_maj.clicked.connect(lambda: self.armer("maj"))
         l1.addWidget(self.b_maj)
+        self.b_verifier = BoutonFixe("Vérifier maintenant", ("Vérifier maintenant", "Vérification…"))
+        self.b_verifier.clicked.connect(self.verifier)
+        l1.addWidget(self.b_verifier)
         l1.addStretch(1)
         self.c_paquets.corps.addLayout(l1)
+        self.t_verif = TexteBorne(2, "doux", 12.5)      # J23 : état de la vérification (place réservée)
+        self.c_paquets.corps.addWidget(self.t_verif)
         self.conf_maj = self._zone_confirmation("maj")
         self.c_paquets.corps.addWidget(self.conf_maj)
         self.c_paquets.corps.addWidget(cartes.Texte("Journal de la dernière mise à jour", "titre_carte", 13, 600))
@@ -1754,7 +1813,8 @@ class VueMaintenance(Vue):
 
     def _rythme(self):
         """5 s tant qu'une action est suivie ou qu'une mise à jour tourne, 60 s sinon (vue affichée seulement)."""
-        voulu = PERIODE_SUIVI_S if (self.suivi or (self.actions or {}).get("maj_en_cours")) else PERIODE_MAINT_S
+        voulu = PERIODE_SUIVI_S if (self.suivi or self.suivi_verif or (self.actions or {}).get("maj_en_cours")
+                                    or (self.actions or {}).get("verif_en_cours")) else PERIODE_MAINT_S
         if self._minuteur.isActive() and self._minuteur.interval() != int(voulu * 1000):
             self._minuteur.setInterval(int(voulu * 1000))
 
@@ -1779,6 +1839,7 @@ class VueMaintenance(Vue):
                 and self.maintenant() - self.suivi["t"] > 2 * PERIODE_SUIVI_S:
             self.message = ("Mise à jour finie : voir le journal.", "ok_txt")
             self.suivi = None
+        self._suivre_verif(d.get("majsys"))
         self.dire(f"Entretien · relevé à {heure_courte(d.get('heure'))}", "doux")
         self._montrer()
         self._rythme()
@@ -1836,8 +1897,75 @@ class VueMaintenance(Vue):
         if self.suivi is not None and self.isVisible() and self.lire() is not None:
             self.t_demande = self.horloge()      # état relu tout de suite (mise à jour en cours…)
 
+    # ---- J23 : « Vérifier maintenant » (un clic = une demande ; aucune confirmation : rien n'est installé)
+    def verifier(self):
+        if self._raison_verif() is not None or self.suivi_verif is not None or self.armee is not None \
+                or self.acces.en_vol("systeme_action"):
+            return None
+        n = self.acces.envoyer("/v3/systeme/verifier", {"confirme": True},
+                               lambda c, d, e: self._verif_recue(*en_dict(c, d, e)), cle="systeme_action")
+        if n is not None:
+            self.message_verif = ("Vérification demandée…", "doux")
+        self._montrer()
+        return n
+
+    def _raison_verif(self):
+        return self.verif_refus or raison_action(self.actions, "verifier", self.en_ligne)
+
+    def _verif_recue(self, code, d):
+        h = datetime.fromtimestamp(self.maintenant()).strftime("%H:%M")
+        if code in (200, 202):
+            # « fin » de la vérification vue AVANT le clic : la suivante est reconnue à sa fin NOUVELLE (les heures du
+            # serveur ne sont jamais comparées à celle du PC)
+            self.suivi_verif = {"t": self.maintenant(), "fin_avant": ((self.actions or {}).get("verif") or {}).get("fin")}
+            self.message_verif = (f"Vérification lancée à {h} : lecture de la liste des paquets…", "doux")
+        elif code in (404, 503):
+            self.verif_refus = (f"Le serveur refuse « verifier » ({code}) : programme root ou relais à mettre à jour "
+                                "(jalons/J23_lancer_claude/installer_root.md).")
+            self.message_verif = ("", "doux")
+        elif code == 409:
+            self.message_verif = (d.get("erreur") or "Une autre action tourne déjà sur le serveur.", "att_txt")
+        else:
+            self.message_verif = (d.get("erreur") or f"Demande refusée ({code}).", "danger_txt")
+        self._montrer()
+        self._rythme()
+        if self.suivi_verif is not None and self.isVisible() and self.lire() is not None:
+            self.t_demande = self.horloge()
+
+    def _suivre_verif(self, m):
+        """Fin du suivi (relecture de lot S) : le bloc « verifier » du relais a une « fin » NOUVELLE (différente de
+        celle vue avant le clic) et la vérification n'est plus en cours ; le nombre de paquets est alors celui de la
+        même réponse (le relais relit majsys après la fin, « actions_root » lu avant « majsys »). La date des listes,
+        elle, change dès le DÉBUT d'apt-get update : elle ne prouve pas la fin. Rien après VERIF_MAX_S : message.
+        Toujours un message (R3)."""
+        sv = self.suivi_verif
+        if sv is None:
+            return
+        ecoule = self.maintenant() - sv["t"]
+        a = self.actions or {}
+        v = a.get("verif") or {}
+        h = datetime.fromtimestamp(self.maintenant()).strftime("%H:%M")
+        finie = bool(v.get("fin")) and v.get("fin") != sv["fin_avant"] and not v.get("en_cours") \
+            and a.get("verif_en_cours") is not True
+        if finie:
+            c = v.get("code")
+            if code_entier(c) and c != 0:
+                etape = str(v.get("etape") or "").strip()[:80]
+                self.message_verif = (f"Vérification en échec à {h} (code {c})" + (f" : {etape}" if etape else "")
+                                      + ".", "danger_txt")
+            else:
+                nb = (m or {}).get("nb")
+                n = pluriel(nb, "paquet à mettre à jour", "paquets à mettre à jour") if isinstance(nb, int) else \
+                    "nombre illisible"
+                self.message_verif = (f"Vérifié à {h} : {n}.", "ok_txt")
+            self.suivi_verif = None
+        elif ecoule > VERIF_MAX_S:
+            self.message_verif = ("Vérification toujours pas finie après 10 min : voir le journal.", "att_txt")
+            self.suivi_verif = None
+
     def hideEvent(self, e):
         self.annuler_confirmation()      # quitter la vue oublie la confirmation
+        self.verif_refus = None          # J23 : revenir sur la vue redonne sa chance au bouton (relais mis à jour)
         super().hideEvent(e)
 
     # ---- affichage
@@ -1846,16 +1974,12 @@ class VueMaintenance(Vue):
         a = self.actions
         en_vol = self.acces.en_vol("systeme_action")
         nb = m.get("nb") if isinstance(m, dict) else None
-        if isinstance(nb, int):
-            nbs = m.get("nb_securite") or 0
-            self.c_paquets.definir(str(nb), "paquet" + ("s" if nb > 1 else ""),
-                                   (f"dont {nombre(nbs)} de sécurité" if nbs else "aucune de sécurité") if nb
-                                   else "système à jour", "attention" if nbs else ("ok" if nb == 0 else None))
+        if isinstance(m, dict):
+            self.c_paquets.definir(*chiffre_paquets(m))        # J23 (R5) : jamais « 0 » sans sa fraîcheur
         else:
             self.c_paquets.definir("?", "", "lecture en cours" if self.rep is None else "nombre inconnu", None)
-        v = iso((m or {}).get("verifie")) if isinstance(m, dict) else None
-        vu = (f"Dernière mise à jour le {date_txt(m.get('derniere_maj'))}"
-              + (f" · liste vue à {datetime.fromtimestamp(v):%H:%M}" if v else "")) if isinstance(m, dict) else ""
+        vu = (f"{fraicheur_txt(m)} · mise à jour le {date_txt(m.get('derniere_maj'))[:5]}"    # R5 ; tient à 904 px (C5)
+              if isinstance(m, dict) else "")
         if self.t_paq_vu.text() != vu:
             self.t_paq_vu.setText(vu)
             self.t_paq_vu.setToolTip(vu)
@@ -1864,7 +1988,7 @@ class VueMaintenance(Vue):
         self.t_paq_raison.setText(r_maj or ("Mise à jour en cours sur le serveur…" if occupe else
                                             "Installe toutes les mises à jour (non interactif) ; journal ci-dessous."))
         texte = "Mise à jour en cours…" if occupe else f"Mettre à jour ({pluriel(nb, 'paquet')})" \
-            if isinstance(nb, int) else "Mettre à jour"
+            if isinstance(nb, int) and not (nb == 0 and a_verifier(m)) else "Mettre à jour"   # J23 (R5) : pas de « (0 paquet) » douteux
         if self.b_maj.texte != texte:
             self.b_maj.definir_texte(texte)
         actif = r_maj is None and not occupe and self.armee is None and not en_vol
@@ -1876,6 +2000,30 @@ class VueMaintenance(Vue):
             self.journal.setPlainText(j)
             if bas:
                 self.journal.verticalScrollBar().setValue(self.journal.verticalScrollBar().maximum())
+        # J23 : « Vérifier maintenant »
+        r_v = self._raison_verif()
+        occupe_v = self.suivi_verif is not None or bool((a or {}).get("verif_en_cours"))
+        tv = "Vérification…" if occupe_v else "Vérifier maintenant"
+        if self.b_verifier.texte != tv:
+            self.b_verifier.definir_texte(tv)
+        poser_bouton(self.b_verifier, r_v is None and not occupe_v and not occupe and self.armee is None and not en_vol,
+                     "", r_v or ("Vérification en cours sur le serveur." if occupe_v else
+                                 "Une confirmation est ouverte." if self.armee else
+                                 "Relire la liste des paquets disponibles (apt-get update seul, rien n'est installé)."))
+        t, role = self.message_verif
+        info_v = info_journal((a or {}).get("verif"))          # R3 : dernier résultat de la vérification
+        if not t and occupe_v:
+            t, role = "Vérification en cours : " + (info_v or "lecture de la liste des paquets…"), "doux"
+        elif not t and r_v:
+            t, role = r_v, "doux"
+        elif not t and info_v:
+            c = ((a or {}).get("verif") or {}).get("code")
+            t, role = "Dernière vérification : " + info_v, "danger_txt" if code_entier(c) and c != 0 else "doux"
+        elif not t:
+            t, role = "Relit la liste des paquets disponibles sur le serveur (rien n'est installé).", "discret"
+        if self.t_verif.text() != t:
+            self.t_verif.setText(t)
+        self.t_verif.definir_role(role)
         ji = (a or {}).get("journal_info") or ("" if a is not None else "Journal indisponible sur ce relais.")
         if self.t_journal_info.text() != ji:
             self.t_journal_info.setText(ji)
