@@ -189,6 +189,30 @@ if pyte is not None:
             self._attente = att
             if sortie:
                 super().feed(b"".join(sortie))
+
+    def _prive_sans_effet(methode):
+        """Même règle pour les séquences privées « ESC [ ? … » : pyte 0.8 appelle la commande avec private=True, et
+        celles qui ne le prévoient pas levaient TypeError (ESC[?6n, envoyé par certains tmux, faisait planter
+        l'écran ; vu sur GitHub Actions le 01/01/2027). Une séquence privée inconnue n'a donc aucun effet."""
+        def f(self, *a, **k):
+            if k.pop("private", False):
+                return None
+            return methode(self, *a, **k)
+        f.__name__, f.__doc__ = methode.__name__, methode.__doc__
+        return f
+
+    import inspect as _inspect
+    for _nom in sorted(set(Flux.csi.values())):
+        _m = getattr(Ecran, _nom, None)
+        if _m is None:
+            continue
+        _p = _inspect.signature(_m).parameters
+        # À envelopper : ce qui ne connaît pas « private » ; et nos commandes ajoutées (CSI s / u / S / T), dont le
+        # **_k avalait private : ESC[?u, question du protocole clavier de kitty, remettait le curseur. set_mode /
+        # reset_mode (ESC[?…h / l) passent private à pyte, qui le lit : pas touchés.
+        if "private" not in _p and (_nom in ("sauver_curseur", "remettre_curseur", "scroll_up", "scroll_down")
+                                    or not any(x.kind == x.VAR_KEYWORD for x in _p.values())):
+            setattr(Ecran, _nom, _prive_sans_effet(_m))
 else:   # pragma: no cover
     Ecran = Flux = None
 

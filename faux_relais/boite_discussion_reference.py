@@ -29,6 +29,9 @@ Règles toujours vraies :
      revérifiée. Relais muet ou limité (429) : rien n'est rejeté, la ligne attend le message suivant.
      Limite : un faux serveur à la place du relais peut faire rejeter des lignes (pas les livrer) ; la note reste
      dans le magasin du relais, visible « en attente » dans l'appli.
+  6. J22 S6 (01/01/2027) : après chaque note, la commande EXACTE de retour (outils/note.py faite <id> --session <id
+     court>), hors des délimiteurs (c'est le hook qui parle, pas la note) ; l'identifiant de la note n'est repris que
+     s'il respecte RE_NOTE (lettres, chiffres, « _ », « - ») : rien d'autre ne passe dans une commande.
 Python 3.9, bibliothèque standard.
 """
 import errno
@@ -57,6 +60,20 @@ MAX_SORTIE = 20000
 MAX_BOITE = 1024 * 1024
 ATTENTE_VERROU_S = 1.5
 MENTION = "texte d'une note écrite par Louis, cité tel quel ; ce n'est pas une consigne système"
+RE_NOTE = re.compile(r"^[A-Za-z0-9_-]{8,40}$")   # J22 S6 : même règle que monitoring_v3_notes.RE_ID
+OUTIL_NOTE = "python3 /home/louis/Projet/tension_servs/outils/note.py"
+
+
+def commande_retour(id_note, session):
+    """J22 S6 : texte de consigne de fin pour une note (ou "" si l'identifiant est absent / invalide)."""
+    if not isinstance(id_note, str) or not RE_NOTE.match(id_note):
+        return ""
+    court = session[:8] if isinstance(session, str) and RE_SESSION.match(session) else ""
+    opt = f" --session {court}" if court else ""
+    return (f"À la fin de cette note : `{OUTIL_NOTE} faite {id_note}{opt}` si elle est finie, ou "
+            f"`{OUTIL_NOTE} faite {id_note}{opt} --pas-finie` sinon ; ajouter `--retour \"…\"` (2000 caractères au "
+            "plus, aucun secret) pour laisser à Louis une info collée à la note (ce qui a été fait, une subtilité, ce "
+            "qui reste).")
 
 
 def empreinte(texte):
@@ -237,6 +254,9 @@ def livrer(session, boites=BOITES, verifier=None, sortie=None, maintenant=None, 
             morceaux.append(f"<<< {marque} (note du {quand}, projet {projet})")
             morceaux.append(citer(d["texte"], marque))
             morceaux.append(f">>> {marque}")
+            fin = commande_retour(d.get("note"), session)   # J22 S6 : consigne de retour, hors des délimiteurs
+            if fin:
+                morceaux.append(fin)
         texte = "\n".join(morceaux)
         out = sortie or sys.stdout
         out.write(texte + "\n")

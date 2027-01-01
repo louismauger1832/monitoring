@@ -18,6 +18,13 @@ Règles toujours vraies :
   4. Une page cachée ne dessine rien et ne demande rien au relais ; l'historique est demandé par morceaux (seulement
      les minutes qui manquent), une fois par minute tant que la page est visible.
   5. Hors ligne, les derniers chiffres restent, grisés.
+  6. (J22, Louis 01/01/2027) Au survol de « Tout va bien · 4 sites en ligne · 25 services actifs », une bulle dit
+     quels sites sont en ligne (et ceux qui ne le sont pas), quels services sont actifs et depuis quand. Elle est
+     faite UNIQUEMENT avec l'état déjà reçu (flux : sites[], services[], champ `depuis` epoch ou ISO ; absent ou
+     illisible -> « depuis ? », jamais d'exception) ; « en ligne » = même règle que les alertes (site_en_ligne) ;
+     la bulle est fille de la fenêtre et transparente à la souris (rien ne bouge, rien ne se clique dessous) ; elle
+     disparaît quand la souris quitte le résumé, quand une alerte remplace « Tout va bien » ou quand la page se
+     cache ; les services sont rangés en colonnes pour tenir dans la fenêtre (noms coupés « … »).
 Architecture : les alertes sont calculées par un objet sans dessin (Alertes) abonné à l'état central même quand la
 page est cachée (une notification grave ne doit pas attendre qu'on revienne sur la Vue) ; le dessin (BandeauAlertes)
 ne suit que si la page est visible. Comparé à : alertes calculées par le relais (rejeté : le résumé v2 est un seul
@@ -32,8 +39,8 @@ import json
 import math
 import time
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QFontMetrics, QFontMetricsF, QPainter, QPen, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QFontMetricsF, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from .requetes import en_dict
@@ -239,17 +246,85 @@ def alertes(d, cpu_depuis=None):
     return graves_d_abord
 
 
+def _liste(x):
+    return x if isinstance(x, list) else []
+
+
+def site_en_ligne(s):
+    """Même règle que alertes_lentes : ni éteint par Louis, ni annoncé, répond en local ET en HTTPS (code < 500)."""
+    p = (s.get("pastille") or {}).get("etat") if isinstance(s.get("pastille"), dict) else None
+    if p in VOULU or p in ANNONCES:
+        return False
+    local, https = s.get("local"), s.get("https")
+    for r in (local, https):
+        if isinstance(r, dict) and (not _num(r.get("code")) or r.get("code") >= 500):
+            return False
+    return True
+
+
 def resume_ok(d):
-    """Sous-texte de « Tout va bien » : « 4 sites en ligne · 18 services actifs »."""
+    """Sous-texte de « Tout va bien » : « 4 sites en ligne · 18 services actifs » (sites comptés s'ils sont
+    vraiment en ligne : un site éteint par Louis n'est pas une alerte, mais il n'est pas « en ligne » non plus)."""
     d = d if isinstance(d, dict) else {}
-    sites = [s for s in d.get("sites") or [] if isinstance(s, dict)]
-    services = [s for s in d.get("services") or [] if isinstance(s, dict) and s.get("actif") == "active"]
+    sites = [s for s in _liste(d.get("sites")) if isinstance(s, dict)]
+    services = [s for s in _liste(d.get("services")) if isinstance(s, dict) and s.get("actif") == "active"]
     morceaux = []
     if sites:
-        morceaux.append(f"{len(sites)} site{'s' if len(sites) > 1 else ''} en ligne")
+        n = sum(1 for s in sites if site_en_ligne(s))
+        morceaux.append(f"{n} site{'s' if n > 1 else ''} en ligne")
+        if n < len(sites):
+            morceaux.append(f"{len(sites) - n} hors ligne")
     if services:
         morceaux.append(f"{len(services)} services actifs")
     return " · ".join(morceaux)
+
+
+def instant(x):
+    """Epoch (s) d'un champ `depuis` : nombre (epoch, lot S1 du J22) ou date ISO locale (relais d'avant) ; None si
+    absent ou illisible."""
+    if _num(x):
+        return float(x) if x > 0 else None
+    if isinstance(x, str) and x:
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(x[:19]).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def depuis_txt(x, maintenant):
+    """« depuis 3 j 4 h » ; « depuis ? » si l'heure manque, est illisible ou dans l'avenir (horloges décalées)."""
+    t = instant(x)
+    if t is None or not _num(maintenant) or t > maintenant + 60:
+        return "depuis ?"
+    return "depuis " + duree_txt(max(0.0, maintenant - t))
+
+
+def details_resume(d):
+    """Contenu de la bulle du résumé (sans Qt, testé seul) : {"sites": [(nom, en_ligne, état, depuis)],
+    "actifs": [(nom, depuis)], "inactifs": [(nom, état)]}. Tout vient de l'état déjà reçu."""
+    d = d if isinstance(d, dict) else {}
+    m = d.get("t") if _num(d.get("t")) else time.time()
+    sites = []
+    for s in _liste(d.get("sites")):
+        if not isinstance(s, dict):
+            continue
+        nom = borner(str(s.get("nom") or s.get("id") or "site"), 60)
+        oui = site_en_ligne(s)
+        p = (s.get("pastille") or {}).get("etat") if isinstance(s.get("pastille"), dict) else None
+        etat = "en ligne" if oui else ("éteint" if p in VOULU else ANNONCES.get(p, "hors ligne"))
+        sites.append((nom, oui, etat, depuis_txt(s.get("depuis"), m) if oui else ""))
+    actifs, inactifs = [], []
+    for sv in _liste(d.get("services")):
+        if not isinstance(sv, dict) or not sv.get("nom"):
+            continue
+        nom = borner(str(sv["nom"]), 60)
+        if sv.get("actif") == "active":
+            actifs.append((nom, depuis_txt(sv.get("depuis"), m)))
+        else:
+            inactifs.append((nom, borner(str(sv.get("actif") or "inconnu"), 30)))
+    return {"sites": sites, "actifs": actifs, "inactifs": inactifs}
 
 
 class Notifieur:
@@ -608,6 +683,172 @@ class CarteVue:
         return [e.text() for e in self.lignes]
 
 
+class BulleResume(QWidget):
+    """Bulle du résumé « Tout va bien » (règle 6) : fille de la FENÊTRE (elle déborde du bandeau sur les cartes),
+    transparente à la souris, dessinée à la main. definir(details) puis placer(x, y) (coordonnées de la fenêtre)."""
+    OMBRE = 14
+    PAD = 14
+    LH = 20
+    MAX_COLONNES = 3
+
+    @staticmethod
+    def fond():
+        """Fond de CETTE bulle : la couleur des bulles du thème, rendue opaque (suggestion b : elle passe sur les
+        cartes, un fond à 96 % laissait deviner leur texte dessous). Les autres bulles ne changent pas."""
+        q = QColor(theme.c("bulle_fond"))
+        q.setAlpha(255)
+        return q
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.details = self.details_recus = {"sites": [], "actifs": [], "inactifs": []}
+        self.colonnes = 1
+        self.hide()
+
+    def _polices(self):
+        px = theme.m("bulle_px")
+        self.f_titre = theme.police("texte", px - 1, 650 if not theme.est_vif() else 500)
+        self.f_nom = theme.police("texte", px, 600 if not theme.est_vif() else 500)
+        self.f = theme.police("texte", px - .5, 500)
+        self.f_duree = theme.police("mono" if theme.est_vif() else "texte", px - .5, 500)
+
+    def definir(self, details, largeur_max, hauteur_max=10000):
+        """Mesure la bulle : services en 1 à 3 colonnes, autant que la largeur permet (noms coupés à 170 px) ;
+        si la hauteur ne suffit pas, les derniers sont remplacés par « … et N autres » (jamais hors de la fenêtre)."""
+        self.details = self.details_recus = details
+        self.caches = 0
+        self._polices()
+        fmn, fm, fmd = QFontMetricsF(self.f_nom), QFontMetricsF(self.f), QFontMetricsF(self.f_duree)
+        sites = details["sites"]
+        w_sites = max([16 + fmn.horizontalAdvance(n) + 14 + fm.horizontalAdvance(e + (" · " + dp if dp else ""))
+                       for n, _o, e, dp in sites] + [0])
+        actifs = details["actifs"]
+        self.w_nom = min(170.0, max([fm.horizontalAdvance(n) for n, _dp in actifs] + [60.0]))
+        self.w_duree = max([fmd.horizontalAdvance(dp) for _n, dp in actifs] + [40.0])
+        w_col = self.w_nom + 12 + self.w_duree
+        dispo = max(200.0, largeur_max - 2 * self.PAD - 2 * self.OMBRE)
+        self.colonnes = 1
+        for k in range(self.MAX_COLONNES, 0, -1):
+            if k * w_col + (k - 1) * 22 <= dispo or k == 1:
+                self.colonnes = k
+                break
+        self.w_col = min(w_col, dispo) if self.colonnes == 1 else w_col
+        w = max(w_sites, self.colonnes * self.w_col + (self.colonnes - 1) * 22, 240.0)
+        w = min(w, dispo)
+        fixe = self.PAD + self.LH + self.LH * max(1, len(sites)) + 10 + self.LH + self.PAD - 4 + 2 * self.OMBRE
+        if details["inactifs"]:
+            fixe += 6 + self.LH
+        max_lignes = max(1, int((hauteur_max - fixe) // self.LH) - 1)
+        self.lignes_services = math.ceil(len(actifs) / self.colonnes) if actifs else 0
+        if self.lignes_services > max_lignes:
+            garde = max_lignes * self.colonnes - 1
+            self.caches = len(actifs) - garde
+            self.details = dict(details, actifs=actifs[:garde] + [(f"… et {self.caches} autres", "")])
+            self.lignes_services = max_lignes
+        h = fixe - 2 * self.OMBRE + self.LH * max(1, self.lignes_services)
+        self.boite = QRectF(0, 0, math.ceil(w + 2 * self.PAD), math.ceil(h))
+        o = self.OMBRE
+        self.resize(int(self.boite.width() + 2 * o), int(self.boite.height() + 2 * o))
+        self.update()
+
+    def placer(self, x, y):
+        o = self.OMBRE
+        par = self.parentWidget()
+        if par is not None:
+            x = max(4, min(x, par.width() - self.boite.width() - 4))
+            y = max(4, min(y, par.height() - self.boite.height() - 4))
+        self.move(int(x - o), int(y - o))
+        self.raise_()
+        self.show()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        o = self.OMBRE
+        r = QRectF(o + .5, o + .5, self.boite.width() - 1, self.boite.height() - 1)
+        vif = theme.est_vif()
+        ray = 0 if vif else 12
+        if not vif:
+            p.setPen(Qt.PenStyle.NoPen)
+            for k in range(6, 0, -1):
+                q = theme.alpha(theme.c("fort"), .14 / 6 * 1.3)
+                p.setBrush(q)
+                sp = k * 1.6
+                p.drawRoundedRect(r.adjusted(-sp + 2, -sp + 6, sp - 2, sp + 4), ray + sp, ray + sp)
+        p.setBrush(self.fond())
+        p.setPen(QPen(theme.c("bulle_bord"), 1))
+        p.drawRoundedRect(r, ray, ray)
+        al = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        ad = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        x0 = r.left() + self.PAD
+        lw = r.width() - 2 * self.PAD
+        y = r.top() + self.PAD - 4
+        fm, fmn = QFontMetricsF(self.f), QFontMetricsF(self.f_nom)
+        d = self.details
+
+        def titre(texte, y):
+            p.setFont(self.f_titre)
+            p.setPen(theme.c("titre_carte" if vif else "doux"))
+            p.drawText(QRectF(x0, y, lw, self.LH), al, texte.upper() if vif else texte)
+
+        n_ok = sum(1 for _n, oui, _e, _d in d["sites"] if oui)
+        titre(f"Sites · {n_ok} en ligne sur {len(d['sites'])}" if d["sites"] else "Sites", y)
+        y += self.LH
+        if not d["sites"]:
+            p.setFont(self.f)
+            p.setPen(theme.c("doux"))
+            p.drawText(QRectF(x0, y, lw, self.LH), al, "aucun site dans l'état reçu")
+            y += self.LH
+        for nom, oui, etat, dp in d["sites"]:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.c("ok" if oui else ("eteint" if etat == "éteint" else "danger")))
+            p.drawEllipse(QPointF(x0 + 4, y + self.LH / 2), 3.5, 3.5)
+            p.setFont(self.f_nom)
+            p.setPen(theme.c("texte"))
+            wn = fmn.horizontalAdvance(nom)
+            p.drawText(QRectF(x0 + 16, y, lw - 16, self.LH), al, nom)
+            p.setFont(self.f)
+            p.setPen(theme.c("ok_txt" if oui else "doux"))
+            suite = etat + (" · " + dp if dp else "")
+            reste = lw - 16 - wn - 14
+            p.drawText(QRectF(x0 + 16 + wn + 14, y, reste, self.LH), al,
+                       fm.elidedText(suite, Qt.TextElideMode.ElideRight, reste))
+            y += self.LH
+        y += 10
+        p.setPen(QPen(theme.c("bord"), 1))
+        p.drawLine(QPointF(x0, y - 5), QPointF(x0 + lw, y - 5))
+        titre(f"Services actifs · {len(self.details_recus['actifs'])} · depuis", y)
+        y += self.LH
+        if not d["actifs"]:
+            p.setFont(self.f)
+            p.setPen(theme.c("doux"))
+            p.drawText(QRectF(x0, y, lw, self.LH), al, "aucun service actif dans l'état reçu")
+        for i, (nom, dp) in enumerate(d["actifs"]):
+            col, lig = divmod(i, self.lignes_services)
+            cx = x0 + col * (self.w_col + 22)
+            cy = y + lig * self.LH
+            p.setFont(self.f)
+            p.setPen(theme.c("texte"))
+            p.drawText(QRectF(cx, cy, self.w_nom, self.LH), al,
+                       fm.elidedText(nom, Qt.TextElideMode.ElideRight, self.w_nom))
+            if not dp:                                   # « … et N autres »
+                continue
+            p.setFont(self.f_duree)
+            p.setPen(theme.c("doux" if dp != "depuis ?" else "discret"))
+            p.drawText(QRectF(cx + self.w_nom + 12, cy, self.w_duree, self.LH), ad,
+                       dp.replace("depuis ", "") if dp != "depuis ?" else "?")
+        y += self.LH * max(1, self.lignes_services)
+        if d["inactifs"]:
+            y += 6
+            p.setFont(self.f)
+            p.setPen(theme.c("att_txt"))
+            t = "Pas actifs : " + ", ".join(f"{n} ({e})" for n, e in d["inactifs"])
+            p.drawText(QRectF(x0, y, lw, self.LH), al, fm.elidedText(t, Qt.TextElideMode.ElideRight, lw))
+        p.end()
+
+
 class BandeauAlertes(QWidget):
     """Bandeau d'une ligne, hauteur fixe : « Tout va bien » (+ résumé) ou une pastille par alerte (graves d'abord,
     rouge ; mineures, orange), cliquables ; « +N » si elles ne tiennent pas. Dessiné à la main (un seul widget)."""
@@ -617,15 +858,56 @@ class BandeauAlertes(QWidget):
         super().__init__(parent)
         self.liste = []
         self.resume = ""
+        self.details = None          # contenu de la bulle du résumé (details_resume), règle 6
         self.zones = []              # [(QRectF, Alerte)]
+        self.zone_resume = QRectF()  # « Tout va bien · résumé » : survol -> bulle
+        self.bulle = None
         self.setFixedHeight(self.HAUT)
         self.setMouseTracking(True)
-        theme.coller(self, lambda *_a: self.update())
+        theme.coller(self, lambda *_a: self._theme())
 
-    def definir(self, liste, resume=""):
+    def _theme(self):
+        self.update()
+        if self.bulle_visible():
+            self.montrer_bulle()
+
+    def definir(self, liste, resume="", details=None):
         if (list(liste), resume) != (self.liste, self.resume):
             self.liste, self.resume = list(liste), resume
             self.update()
+            if self.liste:
+                self.cacher_bulle()
+        if details != self.details:
+            self.details = details
+            if self.bulle_visible():
+                self.montrer_bulle()
+
+    # ---- bulle du résumé (règle 6)
+    def bulle_visible(self):
+        return self.bulle is not None and self.bulle.isVisible()
+
+    def montrer_bulle(self):
+        fen = self.window()
+        if self.liste or not self.details or fen is None or fen is self:
+            self.cacher_bulle()
+            return
+        if self.bulle is None or self.bulle.parentWidget() is not fen:
+            self.bulle = BulleResume(fen)
+        coin = self.mapTo(fen, QPoint(int(self.zone_resume.left()) - 8, self.height() + 4))
+        self.bulle.definir(self.details, fen.width() - 16, fen.height() - coin.y() - 8)
+        self.bulle.placer(coin.x(), coin.y())
+
+    def cacher_bulle(self):
+        if self.bulle is not None:
+            self.bulle.hide()
+
+    def leaveEvent(self, e):
+        self.cacher_bulle()
+        super().leaveEvent(e)
+
+    def hideEvent(self, e):
+        self.cacher_bulle()
+        super().hideEvent(e)
 
     def textes(self):
         return [a.texte for a in self.liste]
@@ -649,17 +931,24 @@ class BandeauAlertes(QWidget):
         x = r.left() + 22
         self.zones = []
         if not self.liste:
+            x_debut = x
             p.setFont(f)
             p.setPen(theme.c("ok_txt"))
             t = "Tout va bien"
             p.drawText(QRectF(x, 0, 400, self.height()), Qt.AlignmentFlag.AlignVCenter, t)
             x += QFontMetricsF(f).horizontalAdvance(t) + 14
+            fin = x
             if self.resume:
                 p.setFont(fd)
                 p.setPen(theme.c("doux"))
-                p.drawText(QRectF(x, 0, r.right() - x - 12, self.height()), Qt.AlignmentFlag.AlignVCenter, self.resume)
+                dispo = r.right() - x - 12
+                texte = QFontMetricsF(fd).elidedText(self.resume, Qt.TextElideMode.ElideRight, dispo)
+                p.drawText(QRectF(x, 0, dispo, self.height()), Qt.AlignmentFlag.AlignVCenter, texte)
+                fin = x + QFontMetricsF(fd).horizontalAdvance(texte)
+            self.zone_resume = QRectF(x_debut - 8, 0, fin - x_debut + 16, self.height())
             p.end()
             return
+        self.zone_resume = QRectF()
         fm = QFontMetricsF(fd)
         droite = r.right() - 10
         place_plus = fm.horizontalAdvance("+99") + 24
@@ -709,6 +998,11 @@ class BandeauAlertes(QWidget):
         bulle = a.texte if a else ""                      # J16 lot A : texte complet (pastille coupée « … »)
         if self.toolTip() != bulle:
             self.setToolTip(bulle)
+        dessus = not self.liste and self.zone_resume.contains(QPointF(e.position()))
+        if dessus and not self.bulle_visible():
+            self.montrer_bulle()
+        elif not dessus and self.bulle_visible():
+            self.cacher_bulle()
 
     def mouseReleaseEvent(self, e):
         a = self.alerte_a(e.position())
@@ -1259,7 +1553,7 @@ class VueEnsemble(QWidget):
 
     def _montrer_alertes(self):
         if self.isVisible():
-            self.bandeau.definir(self.alertes.liste, resume_ok(self.etat.donnees))
+            self.bandeau.definir(self.alertes.liste, resume_ok(self.etat.donnees), details_resume(self.etat.donnees))
 
     # ---- courbe 12 h
     def maintenant(self):

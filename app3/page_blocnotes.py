@@ -24,9 +24,26 @@ Fondations (règle « Réfléchir aux fondations », ~/Projet/CLAUDE.md) :
   écrites en direct (rejeté : une note tapée au lycée pendant une coupure serait perdue ou bloquée).
   Envoi à une discussion : POST /v3/notes/<id>/envoyer ; la note est lue par la discussion à son prochain message
   (hook, voir jalons/J15_v3/spec_notes_v3.md) ; l'appli montre « en attente » puis « lue à HH:MM ».
+J22 lot B (01/01/2027, retour de Louis n° 8) :
+  Besoin : une note lue par un agent est exécutée ; à la fin, l'agent la coche « faite » (ou « pas finie ») et peut
+  laisser un retour collé à la note. Louis range ses notes dans des onglets de premier niveau Projets · Finalisés,
+  chacun avec les mêmes sous-onglets par projet, et une Corbeille générale, à part (ni dans l'un ni dans l'autre).
+  Règles ajoutées :
+    6. Une note est dans UN seul onglet de premier niveau, calculé depuis la vue (règle 2) : supprimée -> Corbeille ;
+       sinon faite -> Finalisés ; sinon -> Projets. Aucun état « onglet de la note » n'est gardé à part.
+    7. Le retour de l'agent (champ « retour » du relais, liste de {texte, date, session, fait}) est montré tel quel,
+       sous le texte de la note, dans une zone de hauteur FIXE (défile si long) : rien ne bouge quand il arrive ;
+       « pas finie » (dernier retour fait = false) se voit dans la liste et dans la note. Champs absents (ancien
+       relais) : rien n'est montré, rien ne casse.
+    8. Les onglets Projets · Finalisés · Corbeille sont dans l'en-tête (widget `droite`, comme Système) ; un clic
+       sur l'onglet déjà choisi ne fait rien (double-clic sans effet).
+  « À ranger » n'est un sous-onglet NI de Projets NI de Finalisés (correction C6, décision de l'engineer conforme au
+  départ : « tous les projets, sans l'onglet arrangé ») : une note pas encore rangée se trouve dans « Toutes » de son
+  onglet, rien n'est caché ; « À ranger » reste le projet par défaut d'une note nouvelle (liste déroulante).
 Python 3.9 (PC de Louis) : pas de syntaxe 3.10+.
 """
 import copy
+import html
 import hashlib
 import json
 import os
@@ -39,14 +56,14 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QFontMetrics, QFontMetricsF, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QHBoxLayout, QPlainTextEdit,
-                               QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+                               QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget)
 
 from . import reglages
 from .page_processus import conf_de, fenetre_reduite
 from .page_tailscale import BoutonFixe, ListeStable
 from .requetes import Acces, en_dict
 from .ui import cartes, theme
-from .ui.cartes import TexteStatut
+from .ui.cartes import SousOnglets, TexteStatut
 from .ui.theme import pluriel
 
 FICHIER = "notes_v3.json"
@@ -61,6 +78,10 @@ OPS_MAX = 50
 A_RANGER = "À ranger"
 FICHIER_GENERAL = "fichier"
 TOUTES, CORBEILLE = "__toutes", "__corbeille"
+PROJETS, FINALISES, ONGLET_CORBEILLE = "projets", "finalises", "corbeille"
+ONGLETS = ((PROJETS, "Projets"), (FINALISES, "Finalisés"))      # + Corbeille, à part (à droite)
+TITRES_ONGLET = {PROJETS: "Projets", FINALISES: "Finalisés", ONGLET_CORBEILLE: "Corbeille"}
+RETOUR_LIGNES = 4                 # hauteur fixe de la zone « Retour de l'agent » (en lignes de texte)
 CLE_BROUILLON_20 = "brouillon_note"      # brouillon de la 2.0 (config.json) : repris une fois comme note
 LIBELLES = {A_RANGER: "À ranger", "monitoring": "Monitoring", "Orbit": "Orbit", "site_familial": "Site familial",
             "devis_serv": "Devis", "cloud": "Cloud", "cartable": "Cartable", "tension_servs": "Relais",
@@ -461,17 +482,93 @@ class Carnet(object):
         return vus
 
 
-def notes_de(vue, filtre):
-    """(à faire, faites) du filtre, dans l'ordre fixe : création la plus récente d'abord (règle 4)."""
-    if filtre == CORBEILLE:
-        choisies = [n for n in vue.values() if n.get("supprimee")]
-    else:
-        choisies = [n for n in vue.values() if not n.get("supprimee")
-                    and (filtre == TOUTES or (n.get("projet") or A_RANGER) == filtre)]
+def onglet_de(n):
+    """Règle 6 : l'onglet de premier niveau d'une note, calculé (jamais gardé à part)."""
+    if n.get("supprimee"):
+        return ONGLET_CORBEILLE
+    return FINALISES if n.get("fait") else PROJETS
+
+
+def notes_de(vue, onglet, filtre=TOUTES):
+    """Notes de l'onglet (Projets · Finalisés · Corbeille) et du sous-onglet (projet ou Toutes ; la corbeille n'a
+    pas de sous-onglet), dans l'ordre fixe : création la plus récente d'abord (règle 4)."""
+    choisies = [n for n in vue.values() if onglet_de(n) == onglet
+                and (onglet == ONGLET_CORBEILLE or filtre == TOUTES or (n.get("projet") or A_RANGER) == filtre)]
     choisies.sort(key=lambda n: (str(n.get("cree") or ""), n["id"]), reverse=True)
-    if filtre == CORBEILLE:
-        return choisies, []           # la corbeille ne sépare pas « faites »
-    return [n for n in choisies if not n.get("fait")], [n for n in choisies if n.get("fait")]
+    return choisies
+
+
+def sous_onglets(vue, onglet, projets_relais=()):
+    """[(clé, libellé, compte)] des sous-onglets : Toutes, puis TOUS les projets (ceux du relais et ceux qui ont des
+    notes), par ordre alphabétique, jamais « À ranger » (C6 : ces notes sont dans Toutes). compte = notes de
+    l'onglet."""
+    if onglet == ONGLET_CORBEILLE:
+        return []
+    compte, noms = {}, set(p for p in projets_relais if isinstance(p, str) and p)
+    for n in vue.values():
+        p = n.get("projet") or A_RANGER
+        noms.add(p)
+        if onglet_de(n) == onglet:
+            compte[p] = compte.get(p, 0) + 1
+    noms.discard(A_RANGER)
+    res = [(TOUTES, "Toutes", sum(compte.values()))]
+    res += [(p, libelle_projet(p), compte.get(p, 0)) for p in sorted(noms, key=lambda p: libelle_projet(p).lower())]
+    return res
+
+
+def retours_de(n):
+    """Retours d'agent valides d'une note (champ « retour » du relais, absent sur un ancien relais) : liste de
+    {texte, date, session, fait}, dans l'ordre du relais (le plus ancien d'abord)."""
+    r = (n or {}).get("retour")
+    if isinstance(r, dict):
+        r = [r]
+    if not isinstance(r, list):
+        return []
+    return [x for x in r if isinstance(x, dict) and isinstance(x.get("texte"), str)]
+
+
+def pas_finie(n):
+    """Dernier retour « fait : false » (l'agent a dit qu'il restait à faire) et note toujours à faire."""
+    r = retours_de(n)
+    return bool(r) and r[-1].get("fait") is False and not (n or {}).get("fait")
+
+
+def fait_par_txt(n):
+    """« faite par Claude (session 5f0c1e2a) 18:22 » depuis fait_par (relais : null | {"qui": "agent" | "appli",
+    "session", "date"} ; texte accepté aussi) ; « cochée dans l'appli » si qui = appli ; "" sinon."""
+    fp = (n or {}).get("fait_par")
+    if not fp or not (n or {}).get("fait"):
+        return ""
+    if isinstance(fp, dict):
+        ses, date = fp.get("session"), fp.get("date")
+        if fp.get("qui") == "appli":
+            return "cochée dans l'appli" + (f" {heure_txt(date)}" if date else "")
+    else:
+        ses, date = fp, None
+    t = "faite par Claude"
+    if isinstance(ses, str) and ses and ses not in ("claude", "agent"):
+        t += f" (session {ses[:8]})"
+    if date:
+        t += f" {heure_txt(date)}"
+    return t
+
+
+def retours_html(retours, maintenant=None):
+    """Zone « Retour de l'agent » : le plus récent en haut ; texte de l'agent échappé (jamais interprété)."""
+    morceaux = []
+    for r in reversed(retours):
+        tete = [heure_txt(r.get("date"), maintenant) if r.get("date") else "date inconnue"]
+        if r.get("fait") is True:
+            tete.append("faite")
+        elif r.get("fait") is False:
+            tete.append("PAS FINIE")
+        if isinstance(r.get("session"), str) and r.get("session"):
+            tete.append(f"session {r['session'][:8]}")
+        if r.get("fait") is None:
+            tete.append("info")
+        texte = html.escape(r.get("texte") or "").replace("\n", "<br>") or "<i>(sans texte)</i>"
+        morceaux.append(f"<p style='margin:0 0 6px 0'><b>{html.escape(' · '.join(tete))}</b><br>{texte}</p>")
+    return "".join(morceaux)
 
 
 def discussions_de(rep):
@@ -670,9 +767,18 @@ class LigneNote(QWidget):
         if envois:
             e = envois[-1]
             morceaux.append("lue par Claude" if e.get("etat") == "lue" else "envoyée à Claude")
+        finie = pas_finie(n)
+        if finie:
+            morceaux.append("pas finie")
+        if retours_de(n):
+            morceaux.append("retour de Claude")
         d = " · ".join(morceaux)
         if self.detail.text() != d:
             self.detail.setText(d)
+        rd = "att_txt" if finie else "doux"
+        if self.detail.role != rd:
+            self.detail.role = rd
+            self.detail.update()
         role = "discret" if fait or n.get("supprimee") else "texte"
         if self.titre.role != role:
             self.titre.role = role
@@ -712,29 +818,6 @@ class LigneNote(QWidget):
         if self.choisie:
             p.fillRect(QRectF(r.left(), r.top() + 8, 2.5, r.height() - 16), theme.c("accent"))
         p.end()
-
-
-class EnteteFaites(QWidget):
-    """Séparateur « Faites · 3 » entre les notes à faire et les notes faites (même hauteur que les autres lignes)."""
-
-    def __init__(self, cle, parent=None):
-        super().__init__(parent)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 10, 8, 0)
-        self.texte = cartes.Texte("", "doux", 12.5, 600)
-        lay.addWidget(self.texte, 1, Qt.AlignmentFlag.AlignBottom)
-        self.setFixedHeight(54)
-
-    def maj(self, n):
-        t = f"Faites · {n}"
-        if self.texte.text() != t:
-            self.texte.setText(t)
-
-    def griser(self, oui):
-        pass
-
-    def definir_choisie(self, oui):
-        pass
 
 
 class _QuandRedimensionne(QObject):
@@ -785,7 +868,8 @@ class PageBlocNotes(QWidget):
         self.carnet = carnet if carnet is not None else Carnet(chemin_carnet())
         if self.carnet.prendre_brouillon_20(brouillon_20()):
             self._ecrire()
-        self.filtre = TOUTES
+        self.onglet = PROJETS            # Projets · Finalisés · Corbeille (règle 6)
+        self.filtre = TOUTES             # sous-onglet : projet ou Toutes
         self.choisie = None              # id de la note ouverte à droite
         self.erreur = None               # dernier message d'échec (lecture ou envoi)
         self.discussions = []
@@ -794,6 +878,7 @@ class PageBlocNotes(QWidget):
         self._texte_ouvert = None        # texte de la note ouverte tel qu'affiché (pour savoir si Louis l'a changé)
         self._rev_ouvert = 0             # révision de ce texte sur le relais (base d'une modification)
         self.message_envoi = ("", "doux")
+        self._retour_html = None         # dernier contenu posé dans la zone « Retour de l'agent »
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -803,10 +888,30 @@ class PageBlocNotes(QWidget):
         self.statut = TexteStatut("Lecture du bloc-notes…", droite=False)
         o.addWidget(self.statut, 1)
         lay.addWidget(self.outils)
+        # ---- onglets de premier niveau, dans l'en-tête (règle 8) : Projets · Finalisés, puis Corbeille à part
+        self.droite = QWidget()
+        self.droite.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        ld = QHBoxLayout(self.droite)
+        ld.setContentsMargins(0, 0, theme.m("page_cote"), 0)
+        ld.setSpacing(6)
+        ld.addStretch(1)                       # onglets serrés à droite (la pile d'en-têtes est plus large)
+        self.onglets = SousOnglets(ONGLETS, courant=PROJETS)
+        self.onglets.change.connect(self.choisir_onglet)
+        ld.addWidget(self.onglets)
+        ld.addSpacing(22)
+        self.b_onglet_corbeille = cartes.Bouton("Corbeille")
+        self.b_onglet_corbeille.setProperty("serre", True)
+        self.b_onglet_corbeille._theme()
+        self.b_onglet_corbeille.setCheckable(True)
+        self.b_onglet_corbeille.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.b_onglet_corbeille.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.b_onglet_corbeille.setToolTip("Notes mises à la corbeille, de tous les projets (restaurables)")
+        self.b_onglet_corbeille.clicked.connect(lambda _=False: self.choisir_onglet(ONGLET_CORBEILLE))
+        ld.addWidget(self.b_onglet_corbeille)
 
         g = cartes.Grille()
         lay.addWidget(g, 1)
-        # ---- colonne 1 : projets
+        # ---- colonne 1 : sous-onglets par projet (Corbeille : une explication à la place)
         self.c_projets = cartes.Carte("Projets")
         # D7 (J6) : pas de QButtonGroup exclusif (Tab n'entrait que sur le bouton coché) ; un seul projet coché,
         # tenu ici par le code (_remplir_projets), Tab passe par chaque projet, Espace le choisit.
@@ -821,7 +926,14 @@ class PageBlocNotes(QWidget):
         zone.setFrameShape(QScrollArea.Shape.NoFrame)
         zone.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         zone.setWidget(w)
+        self.zone_projets = zone
         self.c_projets.corps.addWidget(zone, 1)
+        self.t_corbeille = cartes.Texte("Corbeille générale : les notes mises de côté, de tous les projets. Rien "
+                                        "n'y est effacé ; « Restaurer » remet une note à sa place.", "doux", 13, 500)
+        self.t_corbeille.setWordWrap(True)
+        self.t_corbeille.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.c_projets.corps.addWidget(self.t_corbeille, 1)
+        self.t_corbeille.hide()
         self.c_projets.setMinimumWidth(200)
         # ---- colonne 2 : nouvelle note + liste
         self.c_nouvelle = cartes.Carte("Nouvelle note", "Ctrl+Entrée")
@@ -845,9 +957,15 @@ class PageBlocNotes(QWidget):
         self.c_nouvelle.corps.addLayout(bas)
 
         self.c_liste = cartes.Carte("Notes", "toutes")
-        self.liste = ListeStable(lambda k: (EnteteFaites(k) if k == "__faites" else LigneNote(k, self)), 1,
-                                 "Aucune note ici. Écris-en une au-dessus.")
-        self.c_liste.corps.addWidget(self.liste, 1)
+        # C4 (J22) : UNE liste par onglet de premier niveau (Projets · Finalisés · Corbeille), montrée seule : changer
+        # d'onglet ne détruit ni ne refait aucune ligne (avant : une seule liste, 80 lignes détruites et 40 refaites à
+        # chaque changement d'onglet, gel > 100 ms avec 160 notes). self.liste = celle de l'onglet choisi.
+        self.listes = {}
+        for o in (PROJETS, FINALISES, ONGLET_CORBEILLE):
+            lst = ListeStable(lambda k: LigneNote(k, self), 1, "Aucune note ici. Écris-en une au-dessus.")
+            lst.setVisible(o == self.onglet)
+            self.listes[o] = lst
+            self.c_liste.corps.addWidget(lst, 1)
         # ---- colonne 3 : la note ouverte
         self.c_note = cartes.Carte("Note")
         vide = QWidget()
@@ -914,6 +1032,23 @@ class PageBlocNotes(QWidget):
         self.editeur.setTabChangesFocus(True)
         self.editeur.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         v.addWidget(self.editeur, 1)
+        # règle 7 : retour de l'agent collé sous la note, zone de hauteur fixe (posée par _theme), lecture seule
+        lr = QHBoxLayout()
+        lr.setSpacing(10)
+        self.t_retour_titre = cartes.TexteLeger("Retour de l'agent", "titre_carte", 12.5, 600)
+        lr.addWidget(self.t_retour_titre, 1)
+        self.t_retour_etat = TexteStatut("", "doux", 12.5, 600, droite=True)
+        self.t_retour_etat.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        lr.addWidget(self.t_retour_etat)
+        v.addLayout(lr)
+        self.retour = QTextEdit()
+        self.retour.setReadOnly(True)
+        self.retour.setAcceptRichText(False)
+        self.retour.setTabChangesFocus(True)
+        self.retour.setPlaceholderText("Aucun retour d'agent pour cette note. Un agent qui l'exécute peut la "
+                                       "cocher faite et laisser ici une info.")
+        self.retour.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        v.addWidget(self.retour)
         l0 = QHBoxLayout()                       # ligne d'info : hauteur fixe (TexteLeger), compteur à droite
         l0.setSpacing(10)
         self.info_note = cartes.TexteLeger("", "doux", 12.5, 500)
@@ -939,7 +1074,7 @@ class PageBlocNotes(QWidget):
         l2 = QHBoxLayout()
         l2.setSpacing(10)
         self.disc = liste_deroulante()
-        self.disc.setToolTip("Discussions des dernières 48 h (ouvertes d'abord)")
+        self.disc.setToolTip("Discussions Claude (ouvertes d'abord, puis la plus récente)")
         l2.addWidget(self.disc, 1)
         self.b_envoyer = BoutonFixe("Envoyer", ("Envoyer", "Envoyée ✓"), "primaire")
         self.disc.currentIndexChanged.connect(lambda _i: self.rafraichir())
@@ -975,6 +1110,10 @@ class PageBlocNotes(QWidget):
             c.setFont(theme.police("texte", 13, 500))
         for z in (self.zone, self.editeur):
             z.setFont(theme.police("texte", 14 if not theme.est_vif() else 13.5, 500))
+        self.retour.setFont(theme.police("texte", 12.5, 500))
+        self.retour.setFixedHeight(RETOUR_LIGNES * QFontMetrics(self.retour.font()).lineSpacing() + 18)
+        self.t_retour_etat.setFixedWidth(QFontMetrics(theme.police("texte", 12.5, 600)).horizontalAdvance(
+            "88 retours") + 6)
         fm = QFontMetrics(theme.police("texte", 12.5, 500))
         self.t_envoi.setFixedHeight(3 * fm.lineSpacing() + 2)       # 3 lignes réservées (règle 4)
         self.compteur_note.setFixedWidth(fm.horizontalAdvance("8 888 / 8 000") + 4)
@@ -1145,6 +1284,8 @@ class PageBlocNotes(QWidget):
         self._t_texte.stop()
         self._ecrire()
         self._t_envoi.start()
+        if self.onglet != PROJETS:       # la nouvelle note est « à faire » : elle se voit dans Projets
+            self.choisir_onglet(PROJETS)
         self.choisir_note(nid)
         return nid
 
@@ -1194,7 +1335,7 @@ class PageBlocNotes(QWidget):
         return texte[:40]
 
     def _projet_par_defaut(self):
-        return self.filtre if self.filtre not in (TOUTES, CORBEILLE) else A_RANGER
+        return self.filtre if self.onglet != ONGLET_CORBEILLE and self.filtre not in (TOUTES, CORBEILLE) else A_RANGER
 
     # ------------------------------------------------------------------ envoi à une discussion
     def envoyer(self):
@@ -1281,7 +1422,29 @@ class PageBlocNotes(QWidget):
         self._raccourcir_discussions()
 
     # ------------------------------------------------------------------ navigation
+    def choisir_onglet(self, onglet):
+        """Projets · Finalisés · Corbeille (règle 8). Le sous-onglet choisi est gardé s'il existe dans le nouvel
+        onglet (sinon retour à Toutes)."""
+        if onglet not in TITRES_ONGLET:
+            return
+        change = onglet != self.onglet
+        self.onglet = onglet
+        if self.onglets.courant != onglet:
+            self.onglets.choisir(onglet)             # Corbeille : aucun des deux boutons n'est coché
+        if self.b_onglet_corbeille.isChecked() != (onglet == ONGLET_CORBEILLE):
+            self.b_onglet_corbeille.setChecked(onglet == ONGLET_CORBEILLE)   # 2e clic : reste choisi
+        if not change:
+            return
+        self.rafraichir()
+        self.projet_nouvelle.setCurrentText(libelle_projet(self._projet_par_defaut()))
+
     def choisir_projet(self, cle):
+        """Sous-onglet (projet ou TOUTES) ; CORBEILLE = l'onglet Corbeille (ancienne clé, gardée pour la navigation)."""
+        if cle == CORBEILLE:
+            self.choisir_onglet(ONGLET_CORBEILLE)
+            return
+        if self.onglet == ONGLET_CORBEILLE:
+            self.choisir_onglet(PROJETS)
         self.filtre = cle
         self.rafraichir()
         self.projet_nouvelle.setCurrentText(libelle_projet(self._projet_par_defaut()))
@@ -1297,8 +1460,11 @@ class PageBlocNotes(QWidget):
         self.rafraichir()
 
     def filtrer(self, filtre):
-        """{"projet": nom} | {"note": id} (navigation depuis un autre onglet)."""
+        """{"onglet": projets|finalises|corbeille} | {"projet": nom} | {"note": id} (navigation depuis un autre
+        onglet)."""
         f = filtre or {}
+        if f.get("onglet"):
+            self.choisir_onglet(f["onglet"])
         if f.get("projet"):
             self.choisir_projet(f["projet"])
         if f.get("note"):
@@ -1329,27 +1495,33 @@ class PageBlocNotes(QWidget):
             self.vide_note.setVisible(not oui)
             self.panneau.setVisible(oui)
 
-    def _remplir_projets(self, projets):
-        voulus = [(TOUTES, "Toutes")] + [(p, libelle_projet(p)) for p, _a, _t in projets] + [(CORBEILLE, "Corbeille")]
-        if [k for k, _ in voulus] != list(self.boutons):
+    def _remplir_projets(self, vue):
+        voulus = sous_onglets(vue, self.onglet, self.carnet.projets_relais)
+        corbeille = self.onglet == ONGLET_CORBEILLE
+        if self.zone_projets.isHidden() != corbeille:
+            self.zone_projets.setVisible(not corbeille)
+            self.t_corbeille.setVisible(corbeille)
+        titre = TITRES_ONGLET[self.onglet]
+        if self.c_projets.titre != titre:
+            self.c_projets.definir_titre(titre)
+        if corbeille:
+            return
+        if [k for k, _n, _c in voulus] != list(self.boutons):
             while self.boite_projets.count():
                 it = self.boite_projets.takeAt(0)
                 if it.widget():
+                    it.widget().hide()               # caché tout de suite (deleteLater attend la boucle)
                     it.widget().deleteLater()
             self.boutons = {}
-            for k, _nom in voulus:
+            for k, _nom, _c in voulus:
                 b = BoutonProjet(k)
                 b.clicked.connect(lambda _=False, c=k: self.choisir_projet(c))
                 b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
                 self.boutons[k] = b
                 self.boite_projets.addWidget(b)
             self.boite_projets.addStretch(1)
-        compte = {p: a for p, a, _t in projets}
-        vue = self.carnet.vue()
-        compte[TOUTES] = sum(1 for n in vue.values() if not n.get("supprimee") and not n.get("fait"))
-        compte[CORBEILLE] = sum(1 for n in vue.values() if n.get("supprimee"))
-        for k, nom in voulus:
-            self.boutons[k].definir(nom, str(compte.get(k) or "") if compte.get(k) else "")
+        for k, nom, compte in voulus:
+            self.boutons[k].definir(nom, str(compte) if compte else "")
         if self.filtre not in self.boutons:
             self.filtre = TOUTES
         for k, b in self.boutons.items():
@@ -1370,23 +1542,38 @@ class PageBlocNotes(QWidget):
             combo.setCurrentText(courant)
             combo.blockSignals(False)
 
+    @property
+    def liste(self):
+        """Liste de l'onglet choisi (C4 : une par onglet)."""
+        return self.listes[self.onglet]
+
+    def _montrer_liste(self):
+        for o, lst in self.listes.items():
+            if lst.isHidden() == (o == self.onglet):
+                lst.setVisible(o == self.onglet)
+
     def rafraichir(self):
         vue = self.carnet.vue()
-        projets = self.carnet.projets(vue)
-        self._remplir_projets(projets)
+        self._montrer_liste()
+        self._remplir_projets(vue)
         self._remplir_choix(self.projet_nouvelle, None)
-        a_faire, faites = notes_de(vue, self.filtre)
-        items = [(n["id"], n) for n in a_faire]
-        if faites:
-            items.append(("__faites", len(faites)))
-            items += [(n["id"], n) for n in faites]
-        self.liste.definir(items)
+        notes = notes_de(vue, self.onglet, self.filtre)
+        self.liste.definir([(n["id"], n) for n in notes])
         for k, w in self.liste.lignes.items():
             w.definir_choisie(k == self.choisie)
-        nom = {TOUTES: "toutes", CORBEILLE: "corbeille"}.get(self.filtre) or libelle_projet(self.filtre)
-        self.c_liste.definir_etiquette(f"{nom} · {pluriel(len(a_faire), 'à faire', 'à faire')}")
-        self.liste.definir_vide("La corbeille est vide." if self.filtre == CORBEILLE
-                                else "Aucune note ici. Écris-en une au-dessus.")
+        if self.onglet == ONGLET_CORBEILLE:
+            etiquette = f"corbeille · {pluriel(len(notes), 'note')}"
+            vide = "La corbeille est vide."
+        else:
+            nom = "toutes" if self.filtre == TOUTES else libelle_projet(self.filtre)
+            if self.onglet == FINALISES:
+                etiquette = f"{nom} · {pluriel(len(notes), 'faite')}"
+                vide = "Aucune note faite ici pour l'instant."
+            else:
+                etiquette = f"{nom} · {pluriel(len(notes), 'à faire', 'à faire')}"
+                vide = "Aucune note à faire ici. Écris-en une au-dessus."
+        self.c_liste.definir_etiquette(etiquette)
+        self.liste.definir_vide(vide)
         self._montrer_note(vue)
         self._montrer_statut(vue)
 
@@ -1405,6 +1592,8 @@ class PageBlocNotes(QWidget):
         morceaux = [f"créée {heure_txt(v.get('cree'))}"]
         if v.get("appareil"):
             morceaux.append(f"sur {v['appareil']}")
+        if fait_par_txt(v):
+            morceaux.append(fait_par_txt(v))
         if v.get("origine") == "v2":
             morceaux.append("reprise de la 2.0")
         if v.get("_attente"):
@@ -1419,6 +1608,7 @@ class PageBlocNotes(QWidget):
         if self.info_note.role != role_info:
             self.info_note.role = role_info
             self.info_note.update()
+        self._montrer_retour(v)
         self.b_corbeille.definir_texte("Restaurer" if v.get("supprimee") else "Corbeille")
         sur_relais = self.carnet.sur_relais(self.choisie) and not self.carnet.en_attente(self.choisie)
         deja = sur_relais and self._deja_envoyee(self.choisie, self._geste_courant())
@@ -1438,6 +1628,28 @@ class PageBlocNotes(QWidget):
             self.t_envoi.setText(t)
         if self.t_envoi.role != role:
             self.t_envoi.definir_role(role)
+
+    def _montrer_retour(self, v):
+        """Règle 7 : retours de l'agent sous la note ; réécrit seulement s'il a changé (position de lecture gardée)."""
+        r = retours_de(v)
+        h = retours_html(r)
+        if self._retour_html != h:
+            self._retour_html = h
+            if h:
+                self.retour.setHtml(h)
+            else:
+                self.retour.clear()
+        if pas_finie(v):
+            t, role = "pas finie", "att_txt"
+        elif r:
+            t, role = pluriel(len(r), "retour"), "doux"
+        else:
+            t, role = "", "doux"
+        if self.t_retour_etat.text() != t:
+            self.t_retour_etat.setText(t)
+        if self.t_retour_etat.role != role:
+            self.t_retour_etat.role = role
+            self.t_retour_etat.update()
 
     def _montrer_statut(self, vue):
         n = sum(1 for x in vue.values() if not x.get("supprimee"))

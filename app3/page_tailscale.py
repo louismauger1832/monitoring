@@ -18,17 +18,34 @@ Fondations (règle « Réfléchir aux fondations », ~/Projet/CLAUDE.md) :
   ligne est mise à jour sur place, la liste n'est refaite que si l'ensemble des clés change et que la souris n'est
   pas dessus (comparé à : Tableau dessiné de ui/listes.py, rejeté car sans bouton par ligne ; liste refaite à chaque
   réponse, rejetée car les boutons sautent sous la souris).
+J22 (Louis, 01/01/2027) : « l'adresse IP est cachée par le petit truc copier » ; un appareil partagé montrait le
+nom du compte qui l'a partagé, pas celui de son vrai utilisateur (exemple : « pc-exemple » affiché « Prénom Nom ») ;
+« pouvoir modifier les noms et les types (partagé, iPhone, Windows…) depuis l'appli ». Règles ajoutées :
+    5. L'adresse est TOUJOURS entière : sa place a la largeur fixe d'une adresse IPv4 complète (jamais réduite) ;
+       les icônes « copier » et « modifier » ont chacune leur place réservée, à droite de l'adresse, et ne sont
+       visibles qu'au survol de la ligne (cachées, elles gardent leur place : rien ne bouge au survol).
+    6. Nom et type choisis par Louis : gardés par le SERVEUR (POST /v3/tailscale/appareil, lot S4 : partagés par
+       ses deux PC), relus par GET /v3/tailscale (`nom_choisi`, `type_choisi`) ; rien n'est changé dans Tailscale.
+       Le nom Tailscale reste visible dans le détail quand un nom est choisi. Sans `id` (relais d'avant le J22),
+       « modifier » est grisé avec la raison.
+    7. La fiche « Modifier » s'ouvre dans la colonne de gauche (à la place de « Connectés maintenant »), loin de
+       l'icône cliquée : le 2e clic d'un double-clic retombe sur la même icône (même action). Trois boutons à place
+       fixe (Enregistrer, Annuler, Nom d'origine) ; un seul envoi en vol (clé « ts_appareil »), Enregistrer grisé
+       pendant. L'envoi est idempotent (poser un nom) : un nouvel essai après une panne réseau ne fait jamais de
+       doublon. Le résultat affiché est la réponse du relais, puis une relecture du GET.
 Python 3.9 (PC de Louis) : pas de syntaxe 3.10+.
 """
 import time
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtGui import QFontMetrics, QFontMetricsF, QGuiApplication
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QByteArray, QEvent, QObject, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFontMetrics, QFontMetricsF, QGuiApplication, QImage, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (QButtonGroup, QGridLayout, QHBoxLayout, QLineEdit, QPushButton, QScrollArea,
+                               QSizePolicy, QVBoxLayout, QWidget)
 
 from .page_processus import conf_de, fenetre_reduite
-from .requetes import Acces, en_dict
+from .requetes import DELAI_ORDRE_S, Acces, en_dict
 from .ui import cartes, theme
 from .ui.cartes import TexteStatut
 from .ui.theme import duree_txt, pluriel
@@ -41,6 +58,93 @@ COPIE_MS = 1800                  # « Copié » reste affiché 1,8 s sur le bout
 OS_TXT = {"windows": "Windows", "linux": "Linux", "ios": "iPhone", "android": "Android", "macos": "Mac"}
 SITES_TXT = {"devis": "devis", "famille": "site familial", "site": "site familial", "orbit": "Orbit",
              "cloud": "cloud"}
+
+
+TYPES = (("windows", "Windows"), ("iphone", "iPhone"), ("ipad", "iPad"), ("android", "Android"), ("linux", "Linux"),
+         ("mac", "Mac"), ("partage", "Partagé"), ("autre", "Autre"))
+TYPE_TXT = dict(TYPES)
+TYPE_DE_OS = {"windows": "windows", "ios": "iphone", "ipados": "ipad", "android": "android", "linux": "linux",
+              "macos": "mac", "darwin": "mac"}
+NOM_MAX = 40
+RAISON_SANS_ID = "Le relais ne donne pas encore l'identifiant de l'appareil (mise à jour du relais J22 à installer)."
+
+# Icônes 24 × 24, trait 1,5, même dessin que ui/icones.py (jeu propre à cet onglet : types d'appareils, copier, modifier)
+ICONES = {
+    "windows": '<path d="M4 5.5l7-1v7H4ZM13 4.2l7-1v8.3h-7ZM4 12.5h7v7l-7-1ZM13 12.5h7v8.3l-7-1Z"/>',
+    "iphone": '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
+    "ipad": '<rect x="4.5" y="3" width="15" height="18" rx="2"/><path d="M10.5 18h3"/>',
+    "android": '<rect x="6" y="9" width="12" height="10" rx="2"/><path d="M6 9a6 5 0 0 1 12 0M8.5 5l1.2 2M15.5 5l-1.2 2"/>'
+               '<circle cx="9.7" cy="12.5" r=".7" fill="currentColor" stroke="none"/><circle cx="14.3" cy="12.5" r=".7" '
+               'fill="currentColor" stroke="none"/>',
+    "linux": '<rect x="3" y="4.5" width="18" height="14" rx="2"/><path d="M6.5 9l2.5 2.5-2.5 2.5M11 14.5h5M8 21h8"/>',
+    "mac": '<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M2.5 18.5h19l-1.5-2.5h-16Z"/>',
+    "partage": '<circle cx="9" cy="8.5" r="3"/><path d="M3.5 19c.6-3.3 2.8-5 5.5-5s4.9 1.7 5.5 5"/><circle cx="17" cy="9.5" '
+               'r="2.3"/><path d="M16 14.2c2.5-.2 4.2 1.3 4.6 4"/>',
+    "autre": '<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.6a2.5 2.5 0 1 1 3.4 2.3c-.7.3-1 .8-1 1.6v.5"/>'
+             '<circle cx="12" cy="16.8" r=".6" fill="currentColor"/>',
+    "serveur": '<rect x="4" y="3.5" width="16" height="7" rx="1.5"/><rect x="4" y="13.5" width="16" height="7" rx="1.5"/>'
+               '<circle cx="8" cy="7" r=".8" fill="currentColor" stroke="none"/><circle cx="8" cy="17" r=".8" '
+               'fill="currentColor" stroke="none"/><path d="M12 7h4.5M12 17h4.5"/>',
+    "copier": '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 '
+              '1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>',
+    "copie": '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    "modifier": '<path d="M4.5 19.5l1-4.2L15.8 5a2 2 0 0 1 2.9 0l.3.3a2 2 0 0 1 0 2.9L8.7 18.5Z"/><path d="M13.8 7l3.2 '
+                '3.2"/>',
+}
+_cache_icones = {}
+
+
+def icone(nom, couleur, taille=20, ratio=1.0):
+    """QPixmap de l'icône `nom` (ICONES) à la couleur donnée (QColor), gardée en cache."""
+    couleur = QColor(couleur)
+    cle = (nom, couleur.rgba(), taille, round(ratio, 2))
+    pm = _cache_icones.get(cle)
+    if pm is not None:
+        return pm
+    c = couleur.name(QColor.NameFormat.HexRgb)
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.5" '
+           f'stroke-linecap="round" stroke-linejoin="round">' + ICONES.get(nom, ICONES["autre"]).replace(
+               "currentColor", c) + "</svg>")
+    cote = int(round(taille * ratio))
+    img = QImage(cote, cote, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if couleur.alpha() < 255:
+        p.setOpacity(couleur.alphaF())
+    QSvgRenderer(QByteArray(svg.encode("utf-8"))).render(p, QRectF(0, 0, cote, cote))
+    p.end()
+    pm = QPixmap.fromImage(img)
+    pm.setDevicePixelRatio(ratio)
+    if len(_cache_icones) > 300:
+        _cache_icones.clear()
+    _cache_icones[cle] = pm
+    return pm
+
+
+def type_de(a):
+    """Type affiché : celui choisi par Louis, sinon déduit du système (serveur : icône serveur)."""
+    t = a.get("type_choisi")
+    if t in TYPE_TXT:
+        return t
+    if a.get("role") == "serveur":
+        return "serveur"
+    return TYPE_DE_OS.get(str(a.get("os") or "").lower(), "autre")
+
+
+def nom_affiche(a):
+    """Nom choisi par Louis s'il y en a un (règle 6), sinon le nom Tailscale."""
+    n = a.get("nom_choisi")
+    if isinstance(n, str) and n.strip():
+        return n.strip()
+    return str(a.get("nom") or "?")
+
+
+def nom_propre(texte):
+    """Nom tapé -> nom envoyé : espaces de bord retirés, caractères de contrôle retirés, 40 caractères au plus ;
+    vide -> None (= le nom Tailscale)."""
+    t = "".join(ch for ch in str(texte or "") if ch.isprintable()).strip()[:NOM_MAX]
+    return t or None
 
 
 # ------------------------------------------------------------------ formats (purs)
@@ -95,13 +199,20 @@ def texte_presence(a, ecoule=0.0):
 
 
 def detail_appareil(a, ecoule=0.0):
-    """L'état d'abord (jamais coupé par « … » dans une fenêtre étroite), puis propriétaire, partage, système."""
-    morceaux = [texte_presence(a, ecoule)[0], proprietaire(a.get("proprietaire"))]
-    if a.get("partage"):
+    """L'état d'abord (jamais coupé par « … » dans une fenêtre étroite), puis le nom Tailscale si Louis en a choisi
+    un autre (sinon le propriétaire du compte), partage, type."""
+    choisi = nom_affiche(a) != str(a.get("nom") or "?")
+    morceaux = [texte_presence(a, ecoule)[0],
+                f"nom Tailscale {a.get('nom')}" if choisi else proprietaire(a.get("proprietaire"))]
+    if a.get("partage") and a.get("type_choisi") != "partage":
         morceaux.append("partagé")
-    os_ = OS_TXT.get(str(a.get("os") or "").lower(), a.get("os") or "")
-    if os_:
-        morceaux.append(os_)
+    t = a.get("type_choisi")
+    if t in TYPE_TXT:
+        morceaux.append(TYPE_TXT[t])
+    else:
+        os_ = OS_TXT.get(str(a.get("os") or "").lower(), a.get("os") or "")
+        if os_:
+            morceaux.append(os_)
     return " · ".join(m for m in morceaux if m)
 
 
@@ -377,7 +488,9 @@ def poser_role(w, role):
 
 
 def largeur_adresse(w):
-    """TexteLeger d'adresse : largeur d'une adresse IPv4 complète (il ne se réduit pas à rien dans la ligne)."""
+    """TexteLeger d'adresse : largeur d'une adresse IPv4 complète (il ne se réduit pas à rien dans la ligne ; J22 :
+    politique Fixed, sinon la mise en page ignore ce minimum)."""
+    w.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     w.setMinimumWidth(int(w.fm.horizontalAdvance("100.100.100.100")) + 4)
     theme.coller(w, lambda *_a: w.setMinimumWidth(int(w.fm.horizontalAdvance("100.100.100.100")) + 4))
     return w
@@ -398,7 +511,8 @@ class BoutonFixe(cartes.Bouton):
 
 
 class BoutonCopier(BoutonFixe):
-    """« Copier » -> « Copié » 1,8 s, même largeur (rien ne bouge). Texte ordinaire (adresse), pas un secret."""
+    """« Copier » -> « Copié » 1,8 s, même largeur (rien ne bouge). Texte ordinaire, pas un secret. Utilisé par
+    l'onglet Système (empreinte sha256) ; les lignes d'appareils ont une icône (BoutonIcone)."""
 
     def __init__(self, parent=None):
         super().__init__("Copier", ("Copier", "Copié"), "", parent)
@@ -411,18 +525,95 @@ class BoutonCopier(BoutonFixe):
         self._t.start(COPIE_MS)
 
 
-class LigneAppareil(QWidget):
-    """Pastille · nom + détail · adresse · Copier."""
+class BoutonIcone(QPushButton):
+    """Petit bouton-icône (copier, modifier) : 30 × 30, sans texte, l'icône prend la couleur du thème (accent au
+    survol, discret grisé). Caché, il garde sa place (règle 5 : rien ne bouge au survol de la ligne)."""
+    COTE = 30
+    TEXTES = {"copier": "Copier", "copie": "Copié", "modifier": "Modifier"}
 
-    def __init__(self, cle, parent=None):
+    def __init__(self, nom, bulle, parent=None):
+        super().__init__(parent)
+        self.nom = nom
+        self.texte = self.TEXTES.get(nom, nom)          # ce que dit l'icône (tests, lecteurs d'écran)
+        self.setAccessibleName(self.texte)
+        self.setFixedSize(self.COTE, self.COTE)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(bulle)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setFlat(True)
+        sp = self.sizePolicy()
+        sp.setRetainSizeWhenHidden(True)
+        self.setSizePolicy(sp)
+        self.setStyleSheet("QPushButton { border: none; background: transparent; }")
+        theme.coller(self, lambda *_a: self.update())
+
+    def poser_icone(self, nom):
+        if nom != self.nom:
+            self.nom = nom
+            self.texte = self.TEXTES.get(nom, nom)
+            self.setAccessibleName(self.texte)
+            self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        survol = self.underMouse() and self.isEnabled()
+        if survol:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.alpha(theme.c("accent"), .16))
+            p.drawRoundedRect(r, 0 if theme.est_vif() else 8, 0 if theme.est_vif() else 8)
+        coul = theme.c("accent_txt" if survol else ("doux" if self.isEnabled() else "eteint_txt"))
+        pm = icone(self.nom, coul, 18, self.devicePixelRatioF())
+        p.drawPixmap(int((self.width() - 18) / 2), int((self.height() - 18) / 2), pm)
+        p.end()
+
+
+class IconeType(QWidget):
+    """Icône du type de l'appareil (26 px) avec la pastille de présence dans le coin (règle 6 : icône selon le type
+    choisi)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.type, self.ton = "autre", "eteint"
+        self.setFixedSize(30, 30)
+        theme.coller(self, lambda *_a: self.update())
+
+    def definir(self, typ, ton):
+        if (typ, ton) != (self.type, self.ton):
+            self.type, self.ton = typ, ton
+            self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        coul = theme.c("texte" if self.ton == "ok" else "doux")
+        p.drawPixmap(1, 2, icone(self.type, coul, 24, self.devicePixelRatioF()))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.c("carte_fond") if not theme.est_vif() else theme.c("surface"))
+        p.drawEllipse(QRectF(19, 19, 11, 11))
+        p.setBrush(theme.c(self.ton))
+        p.drawEllipse(QRectF(21, 21, 7, 7))
+        p.end()
+
+
+class LigneAppareil(QWidget):
+    """Icône du type + présence · nom + détail · adresse (largeur fixe, jamais cachée) · copier · modifier (icônes
+    visibles au survol de la ligne seulement, places réservées)."""
+
+    def __init__(self, cle, parent=None, modifier=None):
         super().__init__(parent)
         self.cle = cle
         self.ip = ""
+        self.ident = None
+        self.rappel_modifier = modifier
+        self.survol = False
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(12)
-        self.pastille = cartes.Pastille("eteint")
-        lay.addWidget(self.pastille, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.setContentsMargins(0, 2, 0, 2)
+        lay.setSpacing(10)
+        self.icone = IconeType()
+        lay.addWidget(self.icone, 0, Qt.AlignmentFlag.AlignVCenter)
         tx = QVBoxLayout()
         tx.setSpacing(0)
         self.nom = cartes.TexteLeger("", "texte", "texte_px", 600)       # peint : 3 fois moins cher qu'un QLabel
@@ -432,24 +623,60 @@ class LigneAppareil(QWidget):
         tx.addWidget(self.detail)
         tx.addStretch(1)
         lay.addLayout(tx, 1)
-        self.adresse = largeur_adresse(cartes.TexteLeger("", "texte", 13, 500, "mono"))
+        self.adresse = cartes.TexteLeger("", "texte", 13, 500, "mono")
+        self._largeur_adresse()
+        theme.coller(self.adresse, lambda *_a: self._largeur_adresse())
         lay.addWidget(self.adresse, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.copier = BoutonCopier()
-        self.copier.setToolTip("Copier l'adresse Tailscale")
+        self.copier = BoutonIcone("copier", "Copier l'adresse Tailscale")
         self.copier.clicked.connect(self.copier_adresse)
         lay.addWidget(self.copier, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.modifier = BoutonIcone("modifier", "Modifier le nom affiché et le type")
+        self.modifier.clicked.connect(self._modifier)
+        lay.addWidget(self.modifier, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._t_copie = QTimer(self)
+        self._t_copie.setSingleShot(True)
+        self._t_copie.timeout.connect(lambda: self.copier.poser_icone("copier"))
         self._gris = None
+        self._montrer_icones(False)
+
+    def _largeur_adresse(self):
+        """Règle 5 : largeur FIXE d'une adresse IPv4 complète (ni réduite par la mise en page, ni recouverte). La
+        politique doit être Fixed : avec celle de TexteLeger (Ignored), la mise en page ne réservait que 10 px et
+        le bouton « Copier » se posait sur l'adresse (cause du défaut vu par Louis)."""
+        self.adresse.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.adresse.setFixedWidth(int(self.adresse.fm.horizontalAdvance("100.100.100.100")) + 6)
+
+    def _montrer_icones(self, oui):
+        self.copier.setVisible(oui)
+        self.modifier.setVisible(oui)
+
+    def event(self, e):
+        t = e.type()
+        if t in (QEvent.Type.Enter, QEvent.Type.HoverEnter):
+            if not self.survol:
+                self.survol = True
+                self._montrer_icones(True)
+        elif t in (QEvent.Type.Leave, QEvent.Type.HoverLeave):
+            if self.survol:
+                self.survol = False
+                self._montrer_icones(False)
+        return super().event(e)
 
     def maj(self, d):
         a, ecoule = d
         self.ip = str(a.get("ip") or "")
+        self.ident = a.get("id") if isinstance(a.get("id"), str) and a.get("id") else None
         _t, ton = texte_presence(a, ecoule)
-        self.pastille.definir(ton)
-        for w, t in ((self.nom, str(a.get("nom") or "?")), (self.detail, detail_appareil(a, ecoule)),
+        self.icone.definir(type_de(a), ton)
+        for w, t in ((self.nom, nom_affiche(a)), (self.detail, detail_appareil(a, ecoule)),
                      (self.adresse, self.ip or "—")):
             if w.text() != t:
                 w.setText(t)
+        self.nom.setToolTip(nom_affiche(a) if nom_affiche(a) == str(a.get("nom") or "?")
+                            else f"{nom_affiche(a)} (nom Tailscale : {a.get('nom')})")
         self.copier.setEnabled(bool(self.ip))
+        self.modifier.setEnabled(self.ident is not None and self.rappel_modifier is not None)
+        self.modifier.setToolTip("Modifier le nom affiché et le type" if self.ident else RAISON_SANS_ID)
 
     def griser(self, oui):
         if oui == self._gris:
@@ -458,11 +685,122 @@ class LigneAppareil(QWidget):
         poser_role(self.nom, "discret" if oui else "texte")
         if oui:
             self.detail.setText("n'apparaît plus dans Tailscale")
+            self.modifier.setEnabled(False)
 
     def copier_adresse(self):
         if self.ip:
             QGuiApplication.clipboard().setText(self.ip)
-            self.copier.montrer_copie()
+            self.copier.poser_icone("copie")
+            self.copier.setToolTip("Copié")
+            self._t_copie.start(COPIE_MS)
+
+    def _modifier(self):
+        if self.ident is not None and self.rappel_modifier is not None and not self._gris:
+            self.rappel_modifier(self.cle)
+
+
+class ChoixType(QWidget):
+    """Type de l'appareil : 8 boutons exclusifs (liste fermée, 2 lignes de 4), largeur de leur texte."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from .page_sites import BoutonJour
+        g = QGridLayout(self)
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setHorizontalSpacing(4)
+        g.setVerticalSpacing(4)
+        self.groupe = QButtonGroup(self)
+        self.groupe.setExclusive(True)
+        self.boutons = {}
+        for i, (cle, texte) in enumerate(TYPES):
+            b = BoutonJour(texte)
+            self.groupe.addButton(b)
+            self.boutons[cle] = b
+            g.addWidget(b, i // 4, i % 4)
+        g.setColumnStretch(4, 1)                        # boutons serrés à gauche, à la largeur de leur texte
+        self.courant = None
+
+    def choisir(self, cle):
+        self.courant = cle if cle in self.boutons else None
+        if self.courant is None:
+            self.groupe.setExclusive(False)
+            for b in self.boutons.values():
+                b.setChecked(False)
+            self.groupe.setExclusive(True)
+        else:
+            self.boutons[self.courant].setChecked(True)
+
+    def valeur(self):
+        for cle, b in self.boutons.items():
+            if b.isChecked():
+                return cle
+        return None
+
+
+class FicheAppareil(cartes.Carte):
+    """Fiche « Modifier l'appareil » (règle 7) : nom affiché, type, Enregistrer / Annuler / Nom d'origine à places
+    fixes, message à hauteur réservée (2 lignes)."""
+    TEXTES = {"enregistrer": ("Enregistrer", "Envoi…"), "annuler": ("Annuler",), "origine": ("Nom d'origine",)}
+
+    def __init__(self, parent=None):
+        super().__init__("Modifier l'appareil", "", parent)
+        self.cle = None
+        self.appareil = None
+        self.qui = cartes.TexteLeger("", "doux", 12.5, 500)
+        self.corps.addWidget(self.qui)
+        self.t_nom = cartes.Texte("Nom affiché", "discret", 12, 600)
+        self.corps.addWidget(self.t_nom)
+        self.champ = QLineEdit()
+        self.champ.setMaxLength(NOM_MAX)
+        self.champ.setClearButtonEnabled(True)
+        self.corps.addWidget(self.champ)
+        self.t_type = cartes.Texte("Type", "discret", 12, 600)
+        self.corps.addWidget(self.t_type)
+        self.types = ChoixType()
+        self.corps.addWidget(self.types)
+        zl = QWidget()
+        ll = QHBoxLayout(zl)
+        ll.setContentsMargins(0, 4, 0, 0)
+        ll.setSpacing(8)
+        self.b_enregistrer = BoutonFixe("Enregistrer", self.TEXTES["enregistrer"], "primaire")
+        self.b_annuler = BoutonFixe("Annuler", self.TEXTES["annuler"])
+        self.b_origine = BoutonFixe("Nom d'origine", self.TEXTES["origine"])
+        self.b_origine.setToolTip("Revenir au nom et au type donnés par Tailscale")
+        ll.addWidget(self.b_enregistrer)
+        ll.addWidget(self.b_annuler)
+        ll.addStretch(1)
+        ll.addWidget(self.b_origine)
+        self.corps.addWidget(zl)
+        self.message = cartes.Texte("", "doux", 12.5, 500)
+        self.message.setWordWrap(True)
+        self.corps.addWidget(self.message)
+        self.corps.addStretch(1)
+        theme.coller(self, self._hauteurs)
+        self._hauteurs()
+
+    def _hauteurs(self, *_a):
+        fm = QFontMetrics(self.message.font())
+        self.message.setFixedHeight(2 * fm.lineSpacing() + 2)       # 2 lignes réservées : rien ne saute dessous
+
+    def ouvrir(self, cle, a):
+        self.cle, self.appareil = cle, a
+        self.qui.setText(f"{a.get('nom')} · {a.get('ip') or 'sans adresse'}")
+        n = a.get("nom_choisi")
+        self.champ.setText(n if isinstance(n, str) else "")
+        self.champ.setPlaceholderText(f"{a.get('nom')} (nom Tailscale)")
+        self.types.choisir(a.get("type_choisi") if a.get("type_choisi") in TYPE_TXT else type_de(a))
+        self.poser_message("")
+
+    def poser_message(self, texte, role="doux"):
+        if self.message.role != role:
+            self.message.definir_role(role)
+        if self.message.text() != texte:
+            self.message.setText(texte)
+
+    def en_envoi(self, oui):
+        self.b_enregistrer.definir_texte("Envoi…" if oui else "Enregistrer")
+        for b in (self.b_enregistrer, self.b_origine):
+            b.setEnabled(not oui)
 
 
 class LigneConnecte(QWidget):
@@ -543,10 +881,19 @@ class PageTailscale(QWidget):
         self.connectes = ListeStable(LigneConnecte, 1, "Lecture…", max_lignes=MAX_INFO)
         self.c_connectes.corps.addWidget(self.connectes, 1)
         self.c_appareils = cartes.Carte("Appareils", "adresses Tailscale")
-        self.appareils = ListeStable(LigneAppareil, 1, "Lecture…", max_lignes=MAX_INFO)
+        self.appareils = ListeStable(lambda cle: LigneAppareil(cle, modifier=self.ouvrir_edition), 1, "Lecture…",
+                                     max_lignes=MAX_INFO)
         self.c_appareils.corps.addWidget(self.appareils, 1)
+        self.fiche = FicheAppareil()                    # règle 7 : à la place de « Connectés », loin de l'icône
+        self.fiche.b_enregistrer.clicked.connect(self.enregistrer)
+        self.fiche.b_annuler.clicked.connect(self.fermer_edition)
+        self.fiche.b_origine.clicked.connect(self.nom_d_origine)
+        self.fiche.champ.returnPressed.connect(self.enregistrer)
+        self.fiche.hide()
+        self.envoi = None                               # {"cle", "corps"} : envoi en vol
         g.ajouter(self.c_en_ligne, 0, 0)
         g.ajouter(self.c_connectes, 1, 0)
+        g.ajouter(self.fiche, 1, 0)
         g.ajouter(self.c_appareils, 0, 1, 2, 1)
         g.grille.setColumnStretch(0, 2)
         g.grille.setColumnStretch(1, 3)
@@ -629,6 +976,77 @@ class PageTailscale(QWidget):
         self.statut.definir_role("att_txt" if self.erreur else "doux")
         if self.statut.text() != t:
             self.statut.setText(t)
+
+    # ---- modifier un appareil (règles 6 et 7)
+    def appareil_de(self, cle):
+        for a in (self.rep or {}).get("appareils") or []:
+            if isinstance(a, dict) and f"{a.get('nom')}|{a.get('ip')}" == cle:
+                return a
+        return None
+
+    def ouvrir_edition(self, cle):
+        a = self.appareil_de(cle)
+        if a is None or not a.get("id"):
+            return
+        if self.fiche.isVisible() and self.fiche.cle == cle:
+            return                                      # 2e clic d'un double-clic : même action, rien de plus
+        self.fiche.ouvrir(cle, a)
+        self.fiche.en_envoi(self.envoi is not None)
+        self.c_connectes.hide()
+        self.fiche.show()
+        self.fiche.champ.setFocus()
+
+    def fermer_edition(self):
+        self.fiche.hide()
+        self.c_connectes.show()
+
+    def enregistrer(self):
+        a = self.fiche.appareil
+        if a is None or self.envoi is not None:
+            return
+        self._envoyer({"id": a.get("id"), "nom": nom_propre(self.fiche.champ.text()), "type": self.fiche.types.valeur()})
+
+    def nom_d_origine(self):
+        a = self.fiche.appareil
+        if a is None or self.envoi is not None:
+            return
+        self._envoyer({"id": a.get("id"), "nom": None, "type": None})
+
+    def _envoyer(self, corps):
+        cle = self.fiche.cle
+        n = self.acces.envoyer("/v3/tailscale/appareil", corps,
+                               lambda c, d, e: self._recu_edition(*en_dict(c, d, e), cle, corps), DELAI_ORDRE_S,
+                               cle="ts_appareil")
+        if n is None:
+            return
+        self.envoi = {"cle": cle, "corps": corps}
+        self.fiche.en_envoi(True)
+        self.fiche.poser_message("Envoi au relais…")
+
+    def _recu_edition(self, code, d, cle, corps):
+        self.envoi = None
+        ouverte = self.fiche.isVisible() and self.fiche.cle == cle
+        self.fiche.en_envoi(False)
+        if code == 200:
+            a = self.appareil_de(cle)
+            rep = d.get("appareil") if isinstance(d.get("appareil"), dict) else {}
+            if a is not None and rep:                   # la réponse du relais ({"ok", "appareil": {…}}), pas l'espoir
+                a["nom_choisi"] = rep.get("nom_choisi")  # de l'appli (suggestion d) ; sans « appareil » : le GET
+                a["type_choisi"] = rep.get("type_choisi")   # relu juste après fait foi
+            if ouverte:
+                self.fermer_edition()
+            self.montrer()
+            self.t_demande = -1e9                       # relecture du GET : la seule source reste le relais
+            self.tic()
+            return
+        if ouverte:
+            if code == 0 or code is None:
+                texte = f"Relais injoignable : rien n'est enregistré. Réessaie ({d.get('erreur') or 'réseau'})."
+            elif code >= 500:
+                texte = f"Erreur du relais ({code}) : {d.get('erreur') or 'raison inconnue'} ; rien n'est changé."
+            else:
+                texte = f"Refusé par le relais ({code}) : {d.get('erreur') or 'raison inconnue'}"
+            self.fiche.poser_message(texte, "danger_txt")
 
     # ---- navigation
     def ouvrir_journaux(self):

@@ -19,12 +19,24 @@ Architecture : une page à deux vues (« Aperçu » / « Statistiques », une se
 calculs (pente, parts, statistiques) sont des fonctions pures testées seules. Comparé à : statistiques calculées par
 le relais (rejeté pour ce jalon : aucune route ne les donne ; demandé au lot S si utile) ; deux onglets séparés
 (rejeté : Louis demande un sous-menu dans l'onglet Batterie).
-Limite connue : /v3/historique ne donne pas batterie_etat ; l'état d'une minute passée est déduit (watts de batterie
-présents = sur batterie), donc le temps sur batterie est compté au pas de 5 min (« ≈ »).
+Limite connue : l'état d'une minute passée est déduit (watts de batterie présents = sur batterie), donc le temps sur
+batterie est compté au pas de 5 min (« ≈ »).
+
+J22 (Louis, 01/01/2027) : « heures sur batterie par jour » montait à 30 h et il n'aime pas les barres.
+  Cause trouvée (vérifiée sur la vraie base historique.db le 01/01/2027) : le CALCUL était juste (au plus 20,1 h un
+  jour, par construction ≤ 24 h : une tranche de 5 min alignée sur l'epoch est comptée une fois et ne chevauche
+  jamais minuit) ; c'est l'AXE qui montait à 30 h : ymax libre + graduation « ronde » (20,1 -> pas de 10 -> 30 h).
+  Le relais n'y est pour rien. Règles toujours vraies (statistiques) :
+    6. Un jour compte au plus la durée de ce jour (24 h ; 23 / 25 h aux changements d'heure) : chaque tranche de
+       5 min est comptée une seule fois, dans le jour calendaire local de son début ; l'axe « par jour » est FIXE
+       de 0 à 24 h (jamais une graduation au-delà).
+    7. Courbes continues (« analogiques »), jamais de barres : niveau réel de la batterie sur 30 jours (couleur
+       selon charge / décharge) et heures sur batterie de chaque jour en courbe lissée ; un jour sans aucun relevé
+       est un TROU (pas un 0) ; un jour relevé sans décharge vaut 0 h.
 """
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import uuid
 
@@ -47,6 +59,7 @@ PERIODE_HISTO_MS = 60_000
 STATS_DUREE_S = 30 * 86400
 STATS_PAS = 300
 STATS_GARDE_S = 600
+HEURES_JOUR_MAX = 24             # axe « heures sur batterie par jour » fixe : 0 à 24 h (règle 6)
 PENTE_FENETRE_S = 3600
 NB_GROUPES = 6
 LEGENDE_MOLETTE = {False: "molette : zoom · glisser : déplacer · double-clic : revenir",
@@ -193,10 +206,7 @@ def stats_mois(bat, conso, rapl, coupures, maintenant, duree_s=STATS_DUREE_S, pa
     secteur_s = max(0, mesure_s - batterie_s)
     vals = [v for t, v in conso if t >= debut and _num(v) and v > 0]
     vr = [v for t, v in rapl if t >= debut and _num(v)]
-    par_jour = {}
-    for t in sur_bat:
-        j = datetime.fromtimestamp(t).replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
-        par_jour[j] = par_jour.get(j, 0) + pas / 3600
+    par_jour = heures_par_jour(sur_bat, {t for t, _v in bat}, debut, maintenant, pas)
     liste = []
     for e in coupures or []:
         if not isinstance(e, dict) or not _num(e.get("t")) or e["t"] < debut:
@@ -208,8 +218,51 @@ def stats_mois(bat, conso, rapl, coupures, maintenant, duree_s=STATS_DUREE_S, pa
     liste.sort(key=lambda c: -c["t"])
     return {"mesure_s": mesure_s, "batterie_s": batterie_s, "secteur_s": secteur_s,
             "eteint_s": max(0, duree_s - mesure_s), "conso_moy_w": sum(vals) / len(vals) if vals else None,
-            "rapl_moy_w": sum(vr) / len(vr) if vr else None, "par_jour": sorted(par_jour.items()),
+            "rapl_moy_w": sum(vr) / len(vr) if vr else None, "par_jour": par_jour,
+            "jour_en_cours": par_jour[-1][0] if par_jour and _jour(maintenant) == _jour(par_jour[-1][0]) else None,
             "coupures": liste, "voulues": sum(1 for c in liste if c["voulu"])}
+
+
+JOUR_EN_COURS = "aujourd'hui, en cours (jour pas fini)"
+
+
+def _jour(t):
+    """Minuit local du jour calendaire de t (epoch)."""
+    return datetime.fromtimestamp(t).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def heures_par_jour(sur_bat, mesures, debut, maintenant, pas=STATS_PAS):
+    """[(t, heures | None)] pour chaque jour calendaire local de la fenêtre (règle 6) : t = midi du jour (l'heure
+    actuelle pour aujourd'hui s'il n'est pas midi) ; heures = tranches sur batterie × pas, chaque tranche comptée
+    une fois, dans le jour de son début, bornées par la durée réelle du jour ; None = aucun relevé ce jour-là
+    (PC éteint : un trou, pas un 0).
+    Correction C3 (J22) : le premier point est le premier jour COMPLET de la fenêtre (minuit local qui suit `debut`,
+    ou `debut` s'il tombe à minuit) : la fenêtre commence à maintenant − 30 j, son premier jour n'était couvert qu'en
+    partie (6 h au lieu de 24 h : faux creux). Seul le dernier point (aujourd'hui) est partiel : stats_mois le dit
+    dans « jour_en_cours »."""
+    compte, vus = {}, set()
+    for t in sur_bat:
+        j = _jour(t)
+        compte[j] = compte.get(j, 0) + 1
+    for t in mesures:
+        vus.add(_jour(t))
+    vus.update(compte)
+    res = []
+    j = _jour(debut)
+    if j.timestamp() < debut:
+        j = _jour(j.timestamp() + 36 * 3600)     # minuit suivant (36 h : sûr même un jour de 23 / 25 h)
+    fin = _jour(maintenant)
+    while j <= fin:
+        suivant = j + timedelta(days=1)          # minuit suivant (heure locale : jours de 23 / 25 h gérés)
+        duree_h = (suivant.timestamp() - j.timestamp()) / 3600
+        midi = j.replace(hour=12).timestamp()
+        t = min(midi, maintenant) if j == fin else midi
+        if j in vus:
+            res.append((t, min(duree_h, compte.get(j, 0) * pas / 3600)))
+        else:
+            res.append((t, None))
+        j = suivant
+    return res
 
 
 def heures(s):
@@ -602,10 +655,23 @@ class Statistiques(QWidget):
         for i, c in enumerate(self.cartes.values()):
             g.ajouter(c.widget, 0, i)
             c.montrer("—", "", "lecture…", ["", ""])
-        self.carte_jours = cartes.Carte("Heures sur batterie par jour", "30 jours · pas de 5 min")
-        self.g_jours = Graphique(interactif=True, hauteur_min="graph_hist_min", date_bulle=True, largeur_min_s=86400)
+        # règle 7 : deux courbes continues qui avancent ensemble (zoom / glisser sur l'une déplace l'autre)
+        self.carte_jours = cartes.Carte("30 derniers jours")
+        self.carte_jours.definir_legende([("niveau", "accent"), ("en charge", "ok"), ("heures sur batterie", "accent2")])
+        self.t_niveau = cartes.Texte("Niveau de la batterie", "discret", 12, 600)
+        self.carte_jours.corps.addWidget(self.t_niveau)
+        self.g_niveau = Graphique(interactif=True, hauteur_min="graph_min", date_bulle=True, largeur_min_s=3 * 3600,
+                                  marge_gauche_min=MARGE_AXE)
+        self.g_niveau.message = "Statistiques en cours de lecture…"
+        self.carte_jours.corps.addWidget(self.g_niveau, 3)
+        self.t_jours = cartes.Texte("Heures sur batterie, chaque jour (24 h au plus)", "discret", 12, 600)
+        self.carte_jours.corps.addWidget(self.t_jours)
+        self.g_jours = Graphique(interactif=True, hauteur_min="graph_min", date_bulle=True, largeur_min_s=3 * 3600,
+                                 marge_gauche_min=MARGE_AXE)
         self.g_jours.message = "Statistiques en cours de lecture…"
-        self.carte_jours.corps.addWidget(self.g_jours, 1)
+        self.carte_jours.corps.addWidget(self.g_jours, 2)
+        self.g_niveau.vue_changee.connect(self.g_jours.suivre)
+        self.g_jours.vue_changee.connect(self.g_niveau.suivre)
         g.ajouter(self.carte_jours, 1, 0, 1, 3)
         self.carte_coupures = cartes.Carte("Coupures du PC", "arret_pc")
         self.coupures = ListeCoupures()
@@ -690,11 +756,29 @@ class Statistiques(QWidget):
         self.cartes["sante"].montrer(nombre(b.get("sante_pct")), "%", "Capacité / neuve",
                                      [f"{nombre(b.get('cycles'))} cycles de charge",
                                       f"Pleine : {nombre(b.get('pleine_wh'), 1)} Wh"])
-        self.g_jours.message = f"Historique indisponible : {self.erreur}" if self.erreur else "Aucune heure sur batterie"
+        msg = f"Historique indisponible : {self.erreur}" if self.erreur else None
+        self.g_niveau.message = msg or "Aucun relevé de la batterie sur 30 jours"
+        self.g_jours.message = msg or "Aucun relevé sur 30 jours"
+        bat = sorted({t: v for t, v in self.donnees["batterie"] if _num(t) and _num(v)}.items())
+        etats = etats_batterie(bat, sorted(set(self.donnees["conso"])))
+        bat_t, trous = avec_trous(bat, STATS_PAS)
+        etats_t, k = [], 0
+        for _t, v in bat_t:
+            if v is None:
+                etats_t.append(None)
+            else:
+                etats_t.append(etats[k])
+                k += 1
+        self.g_niveau.definir([Serie("Batterie", bat_t, "accent", "%", 0, etats=etats_t,
+                                     couleurs_etats={"en charge": "ok"}, forme={"pale": "lisse", "vif": "ligne"})],
+                              maintenant=m, debut=m - duree, fin=m, ymin=0, ymax=100, trous=trous)
         jours = s["par_jour"]
-        self.g_jours.definir([Serie("Sur batterie", jours, "accent", "h", 1, forme="barres", aire=False,
-                                    moyenne=True, texte_moyenne="moyenne")],
-                             maintenant=m, debut=m - duree, fin=m + 43200, ymin=0, ymax=None)
+        en_cours = s.get("jour_en_cours")
+        etats_j = [JOUR_EN_COURS if t == en_cours else "" for t, _h in jours]   # C3 : aujourd'hui, partiel
+        self.g_jours.definir([Serie("Sur batterie", jours, "accent2", "h", 1, forme={"pale": "lisse", "vif": "ligne"},
+                                    aire=True, suffixe="ce jour-là", moyenne=True, texte_moyenne="moyenne",
+                                    etats=etats_j)],
+                             maintenant=m, debut=m - duree, fin=m, ymin=0, ymax=HEURES_JOUR_MAX)
         self.coupures.definir(s["coupures"])
 
 

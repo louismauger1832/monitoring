@@ -25,6 +25,23 @@ Fondations (règle « Réfléchir aux fondations », ~/Projet/CLAUDE.md) :
   visible (comparé à : une seule grande page qui défile, rejetée car illisible à 1366 × 768 ; une lecture unique de
   tout, rejetée car la latence et les applis n'ont pas le même rythme). Le jeton du devis ne passe que par des
   variables locales du rappel (pas d'attribut) : rien à effacer, donc rien à oublier d'effacer.
+J22 lot B (01/01/2027, retour de Louis n° 9) : vue « Entretien » : mettre à jour les paquets, redémarrer et
+éteindre le serveur depuis l'appli (programme root SÉPARÉ à 3 actions fixes, installé par Louis ; routes
+POST /v3/systeme/{maj,redemarrer,eteindre} {"confirme": true}).
+  Ce qui ne doit jamais arriver : une action lancée sans confirmation explicite ; une action lancée deux fois par un
+  double-clic ; un bouton actif qui ne peut pas marcher (programme root absent, hors ligne) ; l'appli qui croit le
+  serveur revenu alors qu'il n'est pas encore reparti.
+  Règles ajoutées :
+    6. Un geste = une demande : le bouton d'action ARME une confirmation dans une place RÉSERVÉE sous les boutons
+       (« Confirmer » ne recouvre jamais le bouton cliqué) ; pendant la confirmation, les boutons d'action sont grisés
+       (le 2e clic d'un double-clic tombe sur un bouton inactif) ; « Confirmer » envoie {"confirme": true}, une seule
+       demande en vol (clé « systeme_action »), puis grisé jusqu'à la réponse. Confirmation oubliée au bout de
+       CONFIRMATION_S, ou en quittant la vue (Échap aussi).
+    7. Un bouton qui ne peut pas servir est grisé AVEC sa raison (infobulle et ligne de la carte) : champ
+       « actions_root » absent (ancien relais), programme root pas installé, hors ligne, mise à jour en cours.
+    8. Après « Redémarrer » / « Éteindre » accepté (202), la vue sonde /v3/systeme toutes les 5 s (vue affichée) et ne
+       dit « serveur revenu » qu'après avoir vu le relais injoignable au moins une fois (sinon c'était encore
+       l'ancien démarrage).
 Python 3.9 (PC de Louis) : pas de syntaxe 3.10+.
 """
 import hashlib
@@ -38,7 +55,8 @@ from datetime import datetime
 
 from PySide6.QtCore import QCoreApplication, QMimeData, QObject, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QGuiApplication, QPainter
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QScrollArea, QSizePolicy,
+                               QVBoxLayout, QWidget)
 
 from . import client, reglages, requetes
 from .page_processus import conf_de, fenetre_reduite
@@ -49,6 +67,7 @@ from .requetes import Acces, en_dict
 from .ui import cartes, theme
 from .ui.cartes import SousOnglets, TexteStatut
 from .ui.graphique import Graphique, Serie
+from .page_batterie import TexteBorne
 from .ui.listes import CONFIRMATION_S
 from .ui.theme import nombre, pluriel
 from .vue_ensemble import borner, couper_au_bord
@@ -70,6 +89,22 @@ TONS_GARDIEN = {"ok": "ok", "attente": "attention", "fige": "danger", "arrete": 
 ETATS_GARDIEN = {"ok": "actif", "attente": "à confirmer", "fige": "figé", "arrete": "arrêté", "suspendu": "suspendu",
                  "ignore": "ignoré", "inconnu": "inconnu"}
 NIVEAUX_TXT = {"ok": "rien d'anormal", "attention": "à regarder", "panne": "en panne", "inconnu": "état inconnu"}
+PERIODE_MAINT_S = 60.0
+PERIODE_SUIVI_S = 5.0          # mise à jour en cours, ou redémarrage / extinction demandés
+JOURNAL_LIGNES = 200           # journal de la mise à jour : dernières lignes gardées (réponse bornée)
+JOURNAL_LARGEUR = 300
+# C5 (J22) : lignes réservées (hauteur fixe) des textes longs de la vue Entretien, assez pour ne jamais couper par
+# « … » à 960 px (test : tests_appli3/test_j22_b_systeme.py::test_C5_aucun_texte_coupe)
+LIGNES_RAISON = 3
+LIGNES_QUESTION = 5
+LIGNES_INTRO_ALIM = 5
+ACTIONS = {"maj": ("Mettre à jour les paquets", "Lancer la mise à jour des paquets (apt-get update puis upgrade) ?",
+                   "Mise à jour lancée"),
+           "redemarrer": ("Redémarrer le serveur", "Redémarrer le serveur maintenant ? Les sites et l'appli seront coupés "
+                          "environ 1 minute ; les discussions Claude ouvertes seront reprises automatiquement.",
+                          "Redémarrage demandé"),
+           "eteindre": ("Éteindre le serveur", "Éteindre le serveur maintenant ? Pour le rallumer, il faudra appuyer "
+                        "sur le bouton du PC (aucun allumage à distance possible).", "Extinction demandée")}
 N_APPLIS = 3                   # J7 : emplacements de la vue Applis ; identifiants et noms viennent du relais (/v3/applis)
 MAX_APPLIS = N_APPLIS          # J7 : jamais de carte créée par une réponse (géante : les suivantes sont comptées, pas affichées)
 
@@ -523,6 +558,7 @@ class Vue(QWidget):
 # ================================================================== vue État
 class VueEtat(Vue):
     periode_s = PERIODE_ETAT_S
+    aller = Signal(str)                 # J22 : « Mettre à jour… » ouvre la vue Maintenance
 
     def __init__(self, acces, horloge, parent=None):
         super().__init__(acces, horloge, parent)
@@ -535,6 +571,10 @@ class VueEtat(Vue):
         for t in self.maj_lignes:
             self.c_maj.corps.addWidget(t)
         self.c_maj.corps.addStretch(1)
+        self.b_maintenance = BoutonFixe("Mettre à jour…", ("Mettre à jour…",))
+        self.b_maintenance.setToolTip("Entretien : mettre à jour les paquets, redémarrer ou éteindre le serveur")
+        self.b_maintenance.clicked.connect(lambda: self.aller.emit("maintenance"))
+        self.c_maj.corps.addWidget(self.b_maintenance, 0, Qt.AlignmentFlag.AlignLeft)
         self.c_secu = cartes.CarteChiffre("Sécurité", "connexions SSH")
         self.secu_lignes = [ligne_doux() for _ in range(4)]
         for t in self.secu_lignes:
@@ -1503,8 +1543,391 @@ class VueCoffre(Vue):
         self.verifier_disposition()
 
 
+# ================================================================== vue Maintenance (J22 lot B)
+def lire_actions(d):
+    """« actions_root » de /v3/systeme -> dict normalisé, ou None si le relais ne l'envoie pas (ancien relais).
+    Contrat réel du relais (tension_servs/monitoring_v4_systeme.py, ActionsRoot.etat(), correction C2) :
+    {"installe", "conforme", "message", "maj_en_cours", "arret_en_attente",
+     "maj": {"en_cours", "debut", "fin", "code", "etape", "redemarrage_requis"} | null,
+     "dernier_journal": [lignes], "actions": {"maj" | "redemarrer" | "eteindre": {"permis", "raison"}}}.
+    Le relais est la SEULE source du droit d'agir (actions.*.permis / raison) ; l'appli ne le recalcule que pour un
+    relais qui n'envoie pas encore « actions »."""
+    a = (d or {}).get("actions_root")
+    if not isinstance(a, dict):
+        return None
+    maj = a.get("maj") if isinstance(a.get("maj"), dict) else None
+    permis = None
+    if isinstance(a.get("actions"), dict):
+        permis = {}
+        for cle in ACTIONS:
+            x = a["actions"].get(cle)
+            if isinstance(x, dict):
+                permis[cle] = {"permis": x.get("permis") is True, "raison": str(x.get("raison") or "")}
+    code = (maj or {}).get("code")
+    return {"installe": a.get("installe") is True, "conforme": a.get("conforme") is not False,
+            "maj_en_cours": bool(a.get("maj_en_cours")), "arret_en_attente": bool(a.get("arret_en_attente")),
+            "raison": str(a.get("message") or ""), "journal": journal_de(a.get("dernier_journal")),
+            "journal_info": info_journal(maj),
+            "echec": bool(maj and not a.get("maj_en_cours") and code_entier(code) and code != 0),
+            "permis": permis}
+
+
+def code_entier(c):
+    return isinstance(c, int) and not isinstance(c, bool)
+
+
+def journal_de(j):
+    """Texte du journal (liste de lignes, contrat du relais ; une chaîne est aussi lue) ; dernières JOURNAL_LIGNES
+    lignes, chacune coupée à JOURNAL_LARGEUR caractères (une réponse géante ne gèle pas la vue)."""
+    if isinstance(j, str):
+        lignes = j.splitlines()
+    elif isinstance(j, list):
+        lignes = [str(x) for x in j if isinstance(x, (str, int, float))]
+    else:
+        return ""
+    lignes = lignes[-JOURNAL_LIGNES:]
+    return "\n".join(l if len(l) <= JOURNAL_LARGEUR else l[:JOURNAL_LARGEUR - 1] + "…" for l in lignes)
+
+
+def info_journal(maj):
+    """« commencée 18:22 · finie 18:25 · échec (code 100) · apt-get update en erreur » depuis la partie « maj » du
+    relais ({"en_cours", "debut", "fin", "code", "etape"}) ; "" sinon."""
+    if not isinstance(maj, dict):
+        return ""
+    m = []
+    if maj.get("debut"):
+        m.append(f"commencée {heure_courte(maj.get('debut'))}")
+    if maj.get("fin"):
+        m.append(f"finie {heure_courte(maj.get('fin'))}")
+    c = maj.get("code")
+    etape = str(maj.get("etape") or "").strip()[:80]
+    if maj.get("en_cours"):
+        m.append("en cours" + (f" : {etape}" if etape else ""))
+    elif code_entier(c):
+        m.append("réussie" if c == 0 else f"échec (code {c})")
+        if c != 0 and etape:
+            m.append(etape)
+    elif etape:
+        m.append(etape)                  # « interrompue (unité arrêtée sans résultat) », « lancement impossible »
+    return " · ".join(m)
+
+
+def raison_action(actions, action, en_ligne=True):
+    """None si l'action peut servir, sinon pourquoi (règle 7). Source : actions.<action>.permis / raison du relais."""
+    if not en_ligne:
+        return "Serveur injoignable pour l'instant."
+    if actions is None:
+        return "Le relais ne propose pas encore ces actions (relais à mettre à jour)."
+    p = (actions.get("permis") or {}).get(action) if actions.get("permis") is not None else None
+    if actions.get("permis") is not None:
+        if p is not None and p["permis"]:
+            return None
+        r = (p or {}).get("raison") or "action refusée par le relais"
+    else:                                # relais sans « actions » : même règle que lui (installé, conforme, libre)
+        if actions["installe"] and actions["conforme"] and not actions["maj_en_cours"]:
+            return None
+        r = actions["raison"]
+    if not actions["installe"]:
+        return "Programme root pas installé sur le serveur : une commande sudo à taper une fois (installer_root.md)."
+    if not actions["conforme"]:
+        return "Programme root différent de la copie relue par Louis : à réinstaller (installer_root.md)."
+    if actions["maj_en_cours"]:
+        return "Mise à jour des paquets en cours : attendre qu'elle soit finie."
+    return (r[:1].upper() + r[1:] + ("" if r.endswith(".") else ".")) if r else "Action refusée par le relais."
+
+
+class VueMaintenance(Vue):
+    """Mise à jour des paquets · Alimentation (Redémarrer, Éteindre). Confirmation dans une place réservée (règle 6)."""
+    periode_s = PERIODE_MAINT_S
+
+    def __init__(self, acces, horloge, parent=None, maintenant=time.time):
+        super().__init__(acces, horloge, parent)
+        self.maintenant = maintenant
+        self.rep = None
+        self.actions = None
+        self.en_ligne = False           # dernière lecture de /v3/systeme réussie
+        self.armee = None               # action dont la confirmation est ouverte (une seule à la fois)
+        self.suivi = None               # {"action", "t", "injoignable": bool} après un 202 (règle 8)
+        self.message = ("", "doux")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        g = cartes.Grille()
+        # ---- mise à jour des paquets
+        self.c_paquets = cartes.CarteChiffre("Mises à jour", "paquets du serveur")
+        # C5 : textes longs (raison du grisé…) sur plusieurs lignes dans une place réservée (hauteur fixe) : jamais
+        # coupés par « … » à 960 px, et rien ne bouge quand ils changent
+        self.t_paq_vu = ligne_doux()
+        self.t_paq_raison = TexteBorne(LIGNES_RAISON, "doux", 12.5)
+        self.c_paquets.corps.addWidget(self.t_paq_vu)
+        self.c_paquets.corps.addWidget(self.t_paq_raison)
+        l1 = QHBoxLayout()
+        l1.setSpacing(10)
+        self.b_maj = BoutonFixe("Mettre à jour", ("Mettre à jour (888 paquets)", "Mise à jour en cours…"), "primaire")
+        self.b_maj.clicked.connect(lambda: self.armer("maj"))
+        l1.addWidget(self.b_maj)
+        l1.addStretch(1)
+        self.c_paquets.corps.addLayout(l1)
+        self.conf_maj = self._zone_confirmation("maj")
+        self.c_paquets.corps.addWidget(self.conf_maj)
+        self.c_paquets.corps.addWidget(cartes.Texte("Journal de la dernière mise à jour", "titre_carte", 13, 600))
+        self.t_journal_info = TexteBorne(2, "doux", 12.5)
+        self.c_paquets.corps.addWidget(self.t_journal_info)
+        self.journal = QPlainTextEdit()
+        self.journal.setReadOnly(True)
+        self.journal.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.journal.setPlaceholderText("Aucun journal pour l'instant.")
+        self.journal.setMaximumBlockCount(JOURNAL_LIGNES)
+        self.c_paquets.corps.addWidget(self.journal, 1)
+        # ---- alimentation
+        self.c_alim = cartes.Carte("Alimentation", "serveur")
+        t = self.t_alim_intro = TexteBorne(LIGNES_INTRO_ALIM, "doux", 12.5)
+        t.setText("Redémarrer ou éteindre le PC serveur. Les sites sont d'abord marqués « relance » (coupure voulue, "
+                  "pas une panne). Éteint, il se rallume à la main.")
+        self.c_alim.corps.addWidget(t)
+        self.t_redemarrage = TexteBorne(2, "doux", 12.5)
+        self.c_alim.corps.addWidget(self.t_redemarrage)
+        l2 = QHBoxLayout()
+        l2.setSpacing(10)
+        self.b_redemarrer = BoutonFixe("Redémarrer", ("Redémarrer",))
+        self.b_eteindre = BoutonFixe("Éteindre", ("Éteindre",), "danger")
+        self.b_redemarrer.clicked.connect(lambda: self.armer("redemarrer"))
+        self.b_eteindre.clicked.connect(lambda: self.armer("eteindre"))
+        l2.addWidget(self.b_redemarrer)
+        l2.addWidget(self.b_eteindre)
+        l2.addStretch(1)
+        self.c_alim.corps.addLayout(l2)
+        self.conf_alim = self._zone_confirmation("alim")
+        self.c_alim.corps.addWidget(self.conf_alim)
+        self.t_alim_etat = TexteBorne(LIGNES_RAISON, "doux", 12.5)
+        self.c_alim.corps.addWidget(self.t_alim_etat)
+        self.c_alim.corps.addStretch(1)
+        g.ajouter(self.c_paquets, 0, 0)
+        g.ajouter(self.c_alim, 0, 1)
+        g.grille.setColumnStretch(0, 3)
+        g.grille.setColumnStretch(1, 2)
+        g.grille.setRowStretch(0, 1)
+        lay.addWidget(g)
+        self._t_conf = QTimer(self)
+        self._t_conf.setSingleShot(True)
+        self._t_conf.timeout.connect(self.annuler_confirmation)
+        theme.coller(self, self._theme)
+        self._theme()
+        self._montrer()
+
+    def _zone_confirmation(self, quoi):
+        """Place réservée (hauteur fixe) : question + « Confirmer » + « Annuler », cachés hors confirmation."""
+        z = QWidget()
+        z.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        v = QVBoxLayout(z)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        z.question = TexteBorne(LIGNES_QUESTION, "att_txt", 12.5, 600)
+        v.addWidget(z.question)
+        h = QHBoxLayout()
+        h.setSpacing(10)
+        z.b_confirmer = BoutonFixe("Confirmer", ("Confirmer",), "danger")
+        z.b_annuler = BoutonFixe("Annuler", ("Annuler",))
+        z.b_confirmer.clicked.connect(self.confirmer)
+        z.b_annuler.clicked.connect(self.annuler_confirmation)
+        h.addWidget(z.b_confirmer)
+        h.addWidget(z.b_annuler)
+        h.addStretch(1)
+        v.addLayout(h)
+        for b in (z.b_confirmer, z.b_annuler):
+            b.setVisible(False)
+        for b in (z.b_confirmer, z.b_annuler):
+            sp = b.sizePolicy()
+            sp.setRetainSizeWhenHidden(True)
+            b.setSizePolicy(sp)
+        return z
+
+    def _theme(self, *_a):
+        fm = QFontMetrics(theme.police("mono", 12, 500))
+        self.journal.setFont(theme.police("mono", 12, 500))
+        self.journal.setMinimumHeight(6 * fm.lineSpacing() + 12)
+        for z in (self.conf_maj, self.conf_alim):
+            z.setFixedHeight(z.question.height() + 6 + theme.m("bouton_h") + 4)
+
+    # ---- lecture
+    def lire(self):
+        return self.acces.lire("/v3/systeme", lambda c, d, e: self.recu(*en_dict(c, d, e)), cle="systeme_maint")
+
+    def _rythme(self):
+        """5 s tant qu'une action est suivie ou qu'une mise à jour tourne, 60 s sinon (vue affichée seulement)."""
+        voulu = PERIODE_SUIVI_S if (self.suivi or (self.actions or {}).get("maj_en_cours")) else PERIODE_MAINT_S
+        if self._minuteur.isActive() and self._minuteur.interval() != int(voulu * 1000):
+            self._minuteur.setInterval(int(voulu * 1000))
+
+    def recu(self, code, d):
+        if code != 200 or not isinstance(d.get("resume"), dict):
+            self.en_ligne = False
+            if self.suivi is not None:
+                self.suivi["injoignable"] = True
+            err = d.get("erreur") or f"Réponse illisible ({code})."
+            self.dire(f"Lecture impossible : {err}", "danger_txt" if self.suivi is None else "att_txt")
+            self._montrer()
+            self._rythme()
+            return
+        self.en_ligne = True
+        self.rep = d = borner(d)
+        self.actions = lire_actions(d)
+        if self.suivi is not None and self.suivi["action"] in ("redemarrer", "eteindre") and self.suivi["injoignable"]:
+            revenu = datetime.fromtimestamp(self.maintenant()).strftime("%H:%M")
+            self.message = (f"Serveur revenu à {revenu}.", "ok_txt")
+            self.suivi = None
+        elif self.suivi is not None and self.suivi["action"] == "maj" and not (self.actions or {}).get("maj_en_cours") \
+                and self.maintenant() - self.suivi["t"] > 2 * PERIODE_SUIVI_S:
+            self.message = ("Mise à jour finie : voir le journal.", "ok_txt")
+            self.suivi = None
+        self.dire(f"Entretien · relevé à {heure_courte(d.get('heure'))}", "doux")
+        self._montrer()
+        self._rythme()
+
+    # ---- gestes (règle 6)
+    def armer(self, action):
+        if self.armee is not None or raison_action(self.actions, action, self.en_ligne) is not None \
+                or self.acces.en_vol("systeme_action"):
+            return
+        self.armee = action
+        self.message = ("", "doux")
+        self._t_conf.start(CONFIRMATION_S * 1000)
+        self._montrer()
+
+    def annuler_confirmation(self):
+        if self.armee is None:
+            return False
+        self.armee = None
+        self._t_conf.stop()
+        self._montrer()
+        return True
+
+    def confirmer(self):
+        action = self.armee
+        if action is None:
+            return
+        self.armee = None
+        self._t_conf.stop()
+        if self.acces.envoyer(f"/v3/systeme/{action}", {"confirme": True},
+                              lambda c, d, e: self._action_recue(action, *en_dict(c, d, e)),
+                              cle="systeme_action") is None:
+            self.message = ("Une demande est déjà en cours.", "att_txt")
+        else:
+            self.message = ("Demande envoyée…", "doux")
+        self._montrer()
+
+    def _action_recue(self, action, code, d):
+        h = datetime.fromtimestamp(self.maintenant()).strftime("%H:%M")
+        if code in (200, 202):
+            self.suivi = {"action": action, "t": self.maintenant(), "injoignable": False}
+            fin = {"maj": " : journal ci-dessous.",
+                   "redemarrer": " : en attente du retour du serveur…",
+                   "eteindre": " : le serveur va s'éteindre."}[action]
+            self.message = (f"{ACTIONS[action][2]} à {h}{fin}", "ok_txt")
+            if action == "maj" and self.actions is not None:
+                self.actions["maj_en_cours"] = True
+        elif code == 409:
+            self.message = (d.get("erreur") or "Déjà en cours.", "att_txt")
+        elif code == 503:
+            self.message = (d.get("erreur") or "Programme root absent sur le serveur.", "danger_txt")
+        else:
+            self.message = (d.get("erreur") or f"Demande refusée ({code}).", "danger_txt")
+        self._montrer()
+        self._rythme()
+        if self.suivi is not None and self.isVisible() and self.lire() is not None:
+            self.t_demande = self.horloge()      # état relu tout de suite (mise à jour en cours…)
+
+    def hideEvent(self, e):
+        self.annuler_confirmation()      # quitter la vue oublie la confirmation
+        super().hideEvent(e)
+
+    # ---- affichage
+    def _montrer(self):
+        m = (self.rep or {}).get("majsys")
+        a = self.actions
+        en_vol = self.acces.en_vol("systeme_action")
+        nb = m.get("nb") if isinstance(m, dict) else None
+        if isinstance(nb, int):
+            nbs = m.get("nb_securite") or 0
+            self.c_paquets.definir(str(nb), "paquet" + ("s" if nb > 1 else ""),
+                                   (f"dont {nombre(nbs)} de sécurité" if nbs else "aucune de sécurité") if nb
+                                   else "système à jour", "attention" if nbs else ("ok" if nb == 0 else None))
+        else:
+            self.c_paquets.definir("?", "", "lecture en cours" if self.rep is None else "nombre inconnu", None)
+        v = iso((m or {}).get("verifie")) if isinstance(m, dict) else None
+        vu = (f"Dernière mise à jour le {date_txt(m.get('derniere_maj'))}"
+              + (f" · liste vue à {datetime.fromtimestamp(v):%H:%M}" if v else "")) if isinstance(m, dict) else ""
+        if self.t_paq_vu.text() != vu:
+            self.t_paq_vu.setText(vu)
+            self.t_paq_vu.setToolTip(vu)
+        occupe = bool(a and a["maj_en_cours"])
+        r_maj = raison_action(a, "maj", self.en_ligne) if not occupe else None
+        self.t_paq_raison.setText(r_maj or ("Mise à jour en cours sur le serveur…" if occupe else
+                                            "Installe toutes les mises à jour (non interactif) ; journal ci-dessous."))
+        texte = "Mise à jour en cours…" if occupe else f"Mettre à jour ({pluriel(nb, 'paquet')})" \
+            if isinstance(nb, int) else "Mettre à jour"
+        if self.b_maj.texte != texte:
+            self.b_maj.definir_texte(texte)
+        actif = r_maj is None and not occupe and self.armee is None and not en_vol
+        poser_bouton(self.b_maj, actif, "primaire", r_maj or ("Une confirmation est ouverte." if self.armee else
+                                                              "Lancer la mise à jour (confirmation demandée)."))
+        j = (a or {}).get("journal") or ""
+        if self.journal.toPlainText() != j:
+            bas = self.journal.verticalScrollBar().value() >= self.journal.verticalScrollBar().maximum() - 2
+            self.journal.setPlainText(j)
+            if bas:
+                self.journal.verticalScrollBar().setValue(self.journal.verticalScrollBar().maximum())
+        ji = (a or {}).get("journal_info") or ("" if a is not None else "Journal indisponible sur ce relais.")
+        if self.t_journal_info.text() != ji:
+            self.t_journal_info.setText(ji)
+            self.t_journal_info.setToolTip(ji)
+        self.t_journal_info.definir_role("danger_txt" if (a or {}).get("echec") else "doux")
+        # alimentation
+        red = ((m or {}).get("redemarrage") or {}) if isinstance(m, dict) else {}
+        rt = "Redémarrage requis par une mise à jour." if red.get("requis") else \
+            ("Aucun redémarrage requis." if isinstance(m, dict) else "")
+        self.t_redemarrage.setText(rt)
+        self.t_redemarrage.definir_role("att_txt" if red.get("requis") else "doux")
+        for action, b, genre in (("redemarrer", self.b_redemarrer, ""), ("eteindre", self.b_eteindre, "danger")):
+            r = raison_action(a, action, self.en_ligne)
+            poser_bouton(b, r is None and self.armee is None and not en_vol and self.suivi is None, genre,
+                         r or ("Une confirmation est ouverte." if self.armee else
+                               ("Une demande est en cours de suivi." if self.suivi else
+                                ACTIONS[action][0] + " (confirmation demandée).")))
+        # confirmation (place réservée)
+        for z, quoi in ((self.conf_maj, ("maj",)), (self.conf_alim, ("redemarrer", "eteindre"))):
+            ouvert = self.armee in quoi
+            z.question.setText(ACTIONS[self.armee][1] if ouvert else
+                               "Une confirmation est demandée avant de lancer l'action.")
+            z.question.definir_role("att_txt" if ouvert else "discret")
+            for w in (z.b_confirmer, z.b_annuler):
+                if w.isHidden() == ouvert:
+                    w.setVisible(ouvert)
+        # état de l'alimentation
+        t, role = self.message
+        if not t:
+            r = raison_action(a, "redemarrer", self.en_ligne)
+            t, role = (r, "doux") if r else ("Prêt : programme root installé.", "doux")
+        elif self.suivi is not None and self.suivi["action"] in ("redemarrer", "eteindre") and self.suivi["injoignable"]:
+            t += " Serveur injoignable pour l'instant (normal pendant le redémarrage)."
+        self.t_alim_etat.setText(t)
+        self.t_alim_etat.definir_role(role)
+
+
+def poser_bouton(b, actif, genre, bulle):
+    """Bouton à place et largeur fixes : actif / inactif (neutre), raison en infobulle (règle 7)."""
+    voulu = genre if actif else ""
+    if (b.property("genre") or "") != voulu:
+        b.setProperty("genre", voulu)
+        b.definir_texte(b.texte)
+    if b.isEnabled() != actif:
+        b.setEnabled(actif)
+    if b.toolTip() != bulle:
+        b.setToolTip(bulle)
+
+
 # ================================================================== page
-VUES = (("etat", "État"), ("latence", "Latence"), ("applis", "Applis"), ("coffre", "Coffre"))
+VUES = (("etat", "État"), ("latence", "Latence"), ("applis", "Applis"), ("coffre", "Coffre"),
+        ("maintenance", "Entretien"))
 
 
 class PageSysteme(QWidget):
@@ -1522,7 +1945,9 @@ class PageSysteme(QWidget):
         o.addWidget(self.statut, 1)
         lay.addWidget(self.outils)
         self.vues = {"etat": VueEtat(self.acces, horloge), "latence": VueLatence(self.acces, horloge),
-                     "applis": VueApplis(self.acces, horloge), "coffre": VueCoffre(self.acces, horloge, coffre)}
+                     "applis": VueApplis(self.acces, horloge), "coffre": VueCoffre(self.acces, horloge, coffre),
+                     "maintenance": VueMaintenance(self.acces, horloge)}
+        self.vues["etat"].aller.connect(self.montrer)
         for cle, v in self.vues.items():
             v.statut_change.connect(lambda c=cle: self._statut(c))
             if cle != "etat":
@@ -1563,7 +1988,7 @@ class PageSysteme(QWidget):
         self._statut(cle)
 
     def filtrer(self, filtre):
-        """{"vue": "etat" | "latence" | "applis" | "coffre"} (navigation depuis un autre onglet)."""
+        """{"vue": "etat" | "latence" | "applis" | "coffre" | "maintenance"} (navigation depuis un autre onglet)."""
         v = (filtre or {}).get("vue")
         if v in self.vues:
             self.montrer(v)
