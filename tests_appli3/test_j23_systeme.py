@@ -87,7 +87,7 @@ def test_R5_les_deux_vues_disent_a_verifier(qapp, vue):
         assert any(t.startswith("Liste vérifiée il y a") for t in lignes)        # R5 : fraîcheur dans la carte
         if vue == "maintenance":
             assert "(0 paquet)" not in v.b_maj.texte
-            assert "dernière mise à jour" in v.t_paq_vu.text()
+            assert "mise à jour le" in v.t_paq_vu.text()
         else:
             assert "liste trop vieille" in carte.detail.text()
     finally:

@@ -1978,7 +1978,7 @@ class VueMaintenance(Vue):
             self.c_paquets.definir(*chiffre_paquets(m))        # J23 (R5) : jamais « 0 » sans sa fraîcheur
         else:
             self.c_paquets.definir("?", "", "lecture en cours" if self.rep is None else "nombre inconnu", None)
-        vu = (f"{fraicheur_txt(m)} · dernière mise à jour le {date_txt(m.get('derniere_maj'))}"    # R5
+        vu = (f"{fraicheur_txt(m)} · mise à jour le {date_txt(m.get('derniere_maj'))[:5]}"    # R5 ; tient à 904 px (C5)
               if isinstance(m, dict) else "")
         if self.t_paq_vu.text() != vu:
             self.t_paq_vu.setText(vu)

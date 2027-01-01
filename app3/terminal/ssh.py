@@ -227,6 +227,7 @@ else:   # pragma: no cover
 
 DELAI_TMUX = 5                             # s : réponse d'une commande tmux lancée à part (canal « exec »)
 PREFIXE_TMUX = "monitoring-"
+PREFIXE_SERVEUR = "monitoring-serveur-"    # sessions lancées par le serveur (reprise, « Lancer en Remote Control »)
 # séparateur des champs de « tmux list-sessions -F » (une tabulation, rendue par tmux telle quelle)
 FORMAT_LISTE = "\t".join(["#{session_name}", "#{session_created}", "#{session_attached}", "#{@nom}", "#{@pc}",
                           "#{pane_current_command}"])
@@ -252,6 +253,10 @@ def commande_tmux(nom, pc, titre="", neuve=True):
     """Rattache la session tmux `nom` ou la crée (-A). Neuve : pose @pc (PC d'origine, gardé ensuite) ; @nom (nom de
     l'onglet) si Louis l'a nommé."""
     import shlex
+    if nom.startswith(PREFIXE_SERVEUR):
+        # Session lancée PAR LE SERVEUR (discussion Claude) : seulement s'y rattacher, jamais la créer. Si elle s'est
+        # arrêtée entre-temps, « new-session -A » aurait créé un shell vide à son nom, pris ensuite pour la discussion.
+        return f"tmux attach-session -t ={_propre(nom)}"
     c = f"tmux new-session -A -s {_propre(nom)}"
     if neuve:
         c += f" \\; set-option -q @pc {shlex.quote(pc)}"
