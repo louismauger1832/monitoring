@@ -1,0 +1,68 @@
+# Suite tests_appli3 fichier par fichier (-rf), J6 lot C1, 30/12/2026 20:09
+== tests_appli3/test_blocnotes.py
+(code 0)
+35 passed in 33.88s
+== tests_appli3/test_bout_en_bout.py
+(code 0)
+3 passed in 24.68s
+== tests_appli3/test_charge.py
+(code 0)
+39 passed in 182.43s (0:03:02)
+== tests_appli3/test_claude.py
+(code 0)
+7 passed in 3.36s
+== tests_appli3/test_client.py
+(code 0)
+12 passed in 4.74s
+== tests_appli3/test_corrections_C3.py
+(code 0)
+12 passed in 83.51s (0:01:23)
+== tests_appli3/test_corrections_J3.py
+(code 1)
+FAILED tests_appli3/test_corrections_J3.py::test_pluriels_accordes - Assertio...
+1 failed, 12 passed in 11.70s
+== tests_appli3/test_corrections_J6_socle.py
+(code 0)
+17 passed in 50.87s
+== tests_appli3/test_etat.py
+(code 0)
+5 passed in 1.23s
+== tests_appli3/test_fenetre.py
+(code 1)
+FAILED tests_appli3/test_fenetre.py::test_clic_onglet_titre_retape_et_contenu_decale[vif]
+FAILED tests_appli3/test_fenetre.py::test_clic_onglet_titre_retape_et_contenu_decale[pale]
+2 failed, 14 passed in 91.81s (0:01:31)
+== tests_appli3/test_lot_v.py
+(code 1)
+FAILED tests_appli3/test_lot_v.py::test_chaque_chiffre_ouvre_son_onglet_filtre
+1 failed, 23 passed in 10.25s
+== tests_appli3/test_processus.py
+(code 0)
+21 passed in 14.54s
+== tests_appli3/test_py39.py
+(code 0)
+21 passed in 0.70s
+== tests_appli3/test_sites.py
+(code 0)
+52 passed in 185.30s (0:03:05)
+== tests_appli3/test_tailscale_systeme.py
+(code 1)
+FAILED tests_appli3/test_tailscale_systeme.py::test_tailscale_rien_ne_bouge_sous_la_souris
+FAILED tests_appli3/test_tailscale_systeme.py::test_coffre_supprimer_en_deux_clics_a_deux_endroits
+FAILED tests_appli3/test_tailscale_systeme.py::test_coffre_valeur_affichee_10s_puis_masquee
+FAILED tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[960-vif]
+FAILED tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[1100-vif]
+5 failed, 34 passed, 1 skipped, 4 warnings in 178.85s (0:02:58)
+== tests_appli3/test_terminal_debit.py
+(code 0)
+2 passed in 26.15s
+== tests_appli3/test_terminal_fils.py
+(code 0)
+3 passed in 16.43s
+== tests_appli3/test_terminal_long.py
+(code 0)
+1 skipped in 0.91s
+== tests_appli3/test_terminal.py
+(code 0)
+56 passed in 86.66s (0:01:26)
+FIN

@@ -266,17 +266,21 @@ def executer(t, commande, delai=DELAI_TMUX):
     try:
         c = t.open_session(timeout=DELAI_CONNEXION)
         c.exec_command(commande)
+        # La réponse est complète à la FIN DU FLUX (EOF), pas au code de fin : certains serveurs (Tailscale SSH)
+        # envoient le code de fin avant la sortie. S'arrêter au code de fin perdait la liste (« Aucune session »).
         fin = time.monotonic() + delai
         sortie = b""
+        c.settimeout(0.05)
         while time.monotonic() < fin:
-            if c.recv_ready():
-                sortie += c.recv(65536)
-            elif c.exit_status_ready():
+            try:
+                bloc = c.recv(65536)
+            except socket.timeout:
+                continue
+            if not bloc:                  # fin du flux : tout est reçu
                 break
-            else:
-                time.sleep(0.02)
-        while c.recv_ready():
-            sortie += c.recv(65536)
+            sortie += bloc
+        while not c.exit_status_ready() and time.monotonic() < fin:   # le code de fin peut suivre la fin du flux
+            time.sleep(0.01)
         code = c.recv_exit_status() if c.exit_status_ready() else None
         c.close()
         return code, sortie.decode("utf-8", "replace")

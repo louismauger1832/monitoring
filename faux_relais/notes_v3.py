@@ -411,6 +411,33 @@ class Magasin(object):
             return r
         raise ErreurNote(400, "Opération inconnue (creer | modifier)")
 
+    # ---- J22 (S6, pour l'appli, lot B) : l'agent qui a exécuté une note la coche et y laisse un retour
+    def retour_agent(self, nid, texte=None, session="", fait=True):
+        """Comme l'outil `outils/note.py faite <id> [--pas-finie] [--retour "texte"]` du lot S (faux relais
+        seulement) : la note passe fait=true (sauf pas finie), « fait_par » = la session, un retour
+        {texte ≤ 2000, date, session (id court), fait} s'ajoute à « retour ». Même verrou, même rev."""
+        with self.verrou:
+            note = self.notes.get(nid)
+            if note is None:
+                raise ErreurNote(404, "Note inconnue")
+            ses = ligne_seule(session or "", 8)
+            changes = []
+            if texte:
+                t = nettoyer(texte)[:2000]
+                note.setdefault("retour", []).append({"texte": t, "date": self._maintenant(), "session": ses,
+                                                      "fait": bool(fait)})
+                changes.append("retour")
+            if fait and not note.get("fait"):
+                note["fait"] = True
+                changes.append("fait")
+            if fait:
+                note["fait_par"] = ses or "agent"
+                changes.append("fait_par")
+            if changes:
+                self._toucher(note, changes)
+                self._ecrire()
+            return self.publique(note)
+
     # ---- envoi à une discussion
     def envoyer(self, nid, session, titre="", appareil="", sessions_connues=None, id_envoi=None):
         """POST /v3/notes/<id>/envoyer {"session", "envoi"} -> {"ok", "envoi", "note", "rev", "deja"?}.

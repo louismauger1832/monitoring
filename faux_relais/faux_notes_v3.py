@@ -12,7 +12,8 @@ Routes (Authorization: Bearer <jeton de TEST>, sinon 401) :
                                          (défi-réponse du hook avant de livrer : le jeton ne voyage jamais)
 ROUTES D'ESSAI SANS JETON, RÉSERVÉES À CE FAUX RELAIS, À NE JAMAIS RECOPIER DANS LE RELAIS RÉEL :
 POST /_notes/mode/<normal|panne|lent> (panne : 503 sur /v3/notes ; lent : 3 s), POST /_notes/lire/<session> (fait
-ce que fera le hook : vérifie, lit la boîte et écrit <session>.lu).
+ce que fera le hook : vérifie, lit la boîte et écrit <session>.lu), POST /_notes/retour/<id> {"texte", "session",
+"fait"} (J22 : ce que fait l'outil note.py de l'agent : note faite ou pas finie, retour collé à la note).
 Le magasin est notes_v3.Magasin (implémentation de référence de la spécification). AUCUNE donnée réelle n'est
 écrite : le dossier d'essai et la COPIE du fichier 2.0 sont passés en arguments ; le vrai fichier est refusé.
 Chaque processus s'arrête seul au bout de --duree secondes (attente bornée).
@@ -142,6 +143,16 @@ def fabriquer(magasin, jeton, boites):
                 session = chemin.rsplit("/", 1)[1]
                 texte = H.livrer(session, boites, verifier=lambda e, s_, h: magasin.envoi_valide(e, s_, h))
                 return self._repondre(200, {"ok": True, "contexte": texte})
+            if chemin.startswith("/_notes/retour/"):     # J22 : ce que fait l'outil note.py de l'agent
+                corps = self._corps()
+                if not isinstance(corps, dict):
+                    return None if corps is None else self._repondre(400, {"erreur": "Objet JSON attendu"})
+                try:
+                    n = magasin.retour_agent(chemin.rsplit("/", 1)[1], corps.get("texte"), corps.get("session", ""),
+                                             corps.get("fait", True) is not False)
+                except N.ErreurNote as e:
+                    return self._repondre(e.code, {"erreur": e.message})
+                return self._repondre(200, {"ok": True, "note": n})
             if not self._autorise():
                 return
             if chemin == "/v3/notes" or re.match(r"^/v3/notes/[^/]+/envoyer$", chemin):

@@ -1,0 +1,43 @@
+# Suite tests_appli3 fichier par fichier, J4 lot A1 v2, 25/12/2026 03:41 (test_terminal_long : 1 sauté, demande TERMINAL_LONG=1)
+== tests_appli3/test_blocnotes.py
+30 passed in 36.38s
+(code 0)
+== tests_appli3/test_bout_en_bout.py
+3 passed in 25.21s
+(code 0)
+== tests_appli3/test_claude.py
+7 passed in 3.89s
+(code 0)
+== tests_appli3/test_client.py
+12 passed in 4.93s
+(code 0)
+== tests_appli3/test_corrections_J3.py
+13 passed in 19.46s
+(code 0)
+== tests_appli3/test_etat.py
+5 passed in 0.48s
+(code 0)
+== tests_appli3/test_fenetre.py
+16 passed in 160.71s (0:02:40)
+(code 0)
+== tests_appli3/test_lot_v.py
+24 passed in 14.65s
+(code 0)
+== tests_appli3/test_processus.py
+21 passed in 17.80s
+(code 0)
+== tests_appli3/test_py39.py
+21 passed in 1.00s
+(code 0)
+== tests_appli3/test_sites.py
+36 passed in 99.62s (0:01:39)
+(code 0)
+== tests_appli3/test_tailscale_systeme.py
+39 passed, 1 skipped, 4 warnings in 840.03s (0:14:00)
+(code 0)
+== tests_appli3/test_terminal_long.py
+(code 1)
+== tests_appli3/test_terminal.py
+24 passed in 34.16s
+(code 0)
+FIN

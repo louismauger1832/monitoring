@@ -17,13 +17,28 @@ Fondations (règle « Réfléchir aux fondations », ~/Projet/CLAUDE.md) :
        que la lecture du relais est partielle, 10 s ensuite (le relais garde sa réponse 10 s).
   Architecture : même liste dessinée que Processus (Tableau, mode arbre), l'arbre est reconstruit depuis la réponse
   puis FUSIONNÉ avec l'arbre affiché (rangs gardés), au lieu d'un QTreeWidget qui reconstruit et déplace tout.
+J22 lot B (01/01/2027, retour de Louis n° 7) : TOUTES les discussions (le relais n'a plus de fenêtre de 48 h quand il
+envoie « vivante » pour chacune), REPLIÉES par défaut ; un clic n'importe où sur une ligne qui a des enfants la
+déplie / replie (Entrée et Espace aussi) ; l'état déplié est gardé d'un relevé à l'autre (self.deplies, seule
+source). Règles ajoutées :
+    4. Un clic = un basculement ; un double-clic = UN basculement aussi (sinon un double-clic « pour ouvrir »
+       refermerait la ligne : deux actions opposées au même endroit). Qt 6 livre le 2e appui d'un double-clic comme un
+       appui ordinaire puis un événement « double-clic » : DeplierAuClic reconnaît ce 2e appui à l'heure de
+       l'événement (même ligne, moins que l'intervalle de double-clic du système après le 1er) et ne rebascule pas ;
+       aucun minuteur, aucun délai ajouté.
+    5. Noms des processus lisibles : « nom_lisible » du relais s'il est là, sinon nom_lisible() ci-dessous (table
+       fermée, repli sur le nom brut) ; le nom brut reste dans le détail et l'infobulle.
+  Architecture : le tableau commun (ui.listes.Tableau) n'est ni modifié (d'autres pages s'en servent) ni dérivé
+  (un seul composant de liste) : un filtre d'événements de la page change seulement le geste de la souris et du
+  clavier sur les lignes qui ont des enfants.
 Python 3.9 (PC de Louis) : pas de syntaxe 3.10+.
 """
+import re
 import time
 from datetime import datetime
 
-from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from .page_processus import conf_de, cpu_txt, fenetre_reduite, ram_txt
@@ -93,6 +108,136 @@ def heure_iso(iso):
     return d.strftime("%d/%m %H:%M")
 
 
+# ------------------------------------------------------------------ noms lisibles (repli si le relais n'envoie pas
+# « nom_lisible ») : le nom d'un processus sous Linux est coupé à 15 caractères (« npm exec @playw »).
+# COPIE EXACTE de la table et des règles du relais (tension_servs/monitoring_v3_claude.py, seule source ; suggestion e
+# du relecteur, J22) : avec un ancien relais, l'appli donne les mêmes noms. Test d'égalité :
+# tests_serveur/test_J22_lotS.py::test_S5_e_meme_table_dans_l_appli. Ne pas modifier ici sans modifier le relais.
+NOMS_LISIBLES = {
+    "claude": "Claude Code", "node": "Node.js", "node-MainThread": "Node.js", "MainThread": "Node.js",
+    "sh": "Commande shell", "dash": "Commande shell", "bash": "Shell bash", "zsh": "Shell zsh",
+    "python": "Python", "python3": "Python", "pytest": "Tests (pytest)", "py.test": "Tests (pytest)",
+    "tmux: server": "tmux (serveur)", "tmux: client": "tmux (client)", "tmux": "tmux",
+    "chrome": "Navigateur Chromium", "chromium": "Navigateur Chromium", "headless_shell": "Navigateur Chromium (sans écran)",
+    "chrome_crashpad": "Chromium (rapport de plantage)", "firefox": "Navigateur Firefox",
+    "npm": "npm", "npx": "npx (outil npm)", "uv": "uv (Python)", "uvx": "uvx (outil Python)",
+    "git": "Git", "rg": "Recherche (ripgrep)", "grep": "Recherche (grep)", "find": "Recherche de fichiers (find)",
+    "timeout": "Minuterie (timeout)", "sleep": "Attente (sleep)", "curl": "Requête web (curl)", "ssh": "Connexion SSH",
+    "tail": "Lecture de fichier (tail)", "cat": "Lecture de fichier (cat)", "sed": "Traitement de texte (sed)",
+    "awk": "Traitement de texte (awk)", "sort": "Tri (sort)", "head": "Début de fichier (head)",
+    "ps": "Liste des processus (ps)", "pstree": "Arbre des processus (pstree)", "ss": "Ports réseau (ss)",
+    "systemctl": "Services (systemctl)", "journalctl": "Journaux (journalctl)", "sqlite3": "Base SQLite",
+    "ffmpeg": "Vidéo (ffmpeg)", "convert": "Images (ImageMagick)", "pip": "pip (paquets Python)",
+}
+# commandes « npm exec <paquet> » (comm coupé à 15 caractères : « npm exec @playw ») : début du paquet -> nom humain
+# (début du paquet, nom humain, nom court pour la lignée : « node » lancé par ce paquet = « <court> (moteur Node.js) »)
+# SEULE table des noms lisibles (suggestion e du relecteur, J22) : l'appli (app3/page_claude.py) en garde une COPIE
+# exacte pour son repli sur un ancien relais ; test d'égalité : tests_serveur/test_J22_lotS.py.
+NPM_EXEC = (("@playw", "Navigateur d'essai (Playwright)", "Playwright"),
+            ("playwright", "Navigateur d'essai (Playwright)", "Playwright"),
+            ("@wonde", "Desktop Commander (MCP)", "Desktop Commander"), ("@modelc", "Serveur MCP", "MCP"),
+            ("@anthr", "Outil Anthropic", "Anthropic"), ("mcp", "Serveur MCP", "MCP"))
+NOEUDS = ("node", "node-MainThread", "MainThread")   # moteurs Node.js : nommés d'après leur lignée
+_RE_VERSION_CLAUDE = re.compile(r"^(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.]*)?$")
+
+
+def _npm_exec(n):
+    """« npm exec @playw » -> (nom humain, nom court) ; None si ce n'est pas un « npm exec »."""
+    if not n.startswith("npm exec "):
+        return None
+    paquet = n[len("npm exec "):].strip()
+    for debut, lisible, court in NPM_EXEC:
+        if paquet.startswith(debut):
+            return lisible, court
+    return (f"Outil npm ({paquet}…)" if paquet else "Outil npm"), (paquet or "npm")
+
+
+def nom_lisible(nom, ancetres=()):
+    """Nom humain d'un processus d'après son nom court /proc/<pid>/comm (J22 S5) :
+    « 2.1.355-8943e0b » -> « Claude Code 2.1.355 » (le programme natif de Claude Code porte sa version pour nom) ;
+    « npm exec @playw » -> « Navigateur d'essai (Playwright) » ; « node-MainThread » -> « Node.js », ou
+    « Playwright (moteur Node.js) » si un de ses ancêtres (noms bruts, du plus proche au plus lointain) est
+    « npm exec @playw » (règle par lignée) ; « sh » -> « Commande shell »… ; nom inconnu : rendu tel quel (jamais
+    vide : « ? » si le nom manque)."""
+    if not isinstance(nom, str) or not nom.strip():
+        return "?"
+    n = nom.strip()
+    if n in NOEUDS:
+        for a in ancetres or ():
+            o = _npm_exec(a.strip()) if isinstance(a, str) else None
+            if o is not None:
+                return f"{o[1]} (moteur Node.js)"
+    if n in NOMS_LISIBLES:
+        return NOMS_LISIBLES[n]
+    m = _RE_VERSION_CLAUDE.match(n)
+    if m:
+        return f"Claude Code {m.group(1)}"
+    o = _npm_exec(n)
+    if o is not None:
+        return o[0]
+    if re.match(r"^python3\.\d+$", n):
+        return "Python"
+    if n.startswith("tmux"):
+        return "tmux"
+    if n.startswith(("chrome", "chromium")):
+        return "Navigateur Chromium"
+    return n
+
+
+def nommer_processus(liste):
+    """Pose « _nom » sur chaque processus d'une liste (nom_lisible du relais, sinon repli avec la lignée)."""
+    par_pid = {p.get("pid"): p for p in liste if isinstance(p, dict)}
+    for p in liste:
+        if not isinstance(p, dict):
+            continue
+        if p.get("nom_lisible"):
+            p["_nom"] = str(p["nom_lisible"])
+            continue
+        ancetres, vus, q = [], set(), par_pid.get(p.get("ppid"))
+        while q is not None and q.get("pid") not in vus and len(ancetres) < 8:
+            vus.add(q.get("pid"))
+            ancetres.append(q.get("nom"))
+            q = par_pid.get(q.get("ppid"))
+        p["_nom"] = nom_lisible(p.get("nom"), ancetres)
+    return liste
+
+
+# ------------------------------------------------------------------ reprise au démarrage (champ « reprise »)
+REPRISE_MAX_S = 24 * 3600
+
+
+def _epoch(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    try:
+        return datetime.fromisoformat(str(v)).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def textes_reprise(r, maintenant):
+    """(texte, texte des échecs, infobulle) ; ("", "", "") si absent, illisible ou vieux de plus de 24 h."""
+    if not isinstance(r, dict):
+        return "", "", ""
+    t = _epoch(r.get("date"))
+    if t is None or not (0 <= maintenant - t < REPRISE_MAX_S):
+        return "", "", ""
+    ok = [x for x in r.get("relancees") or [] if isinstance(x, dict)]
+    ko = [x for x in r.get("echecs") or [] if isinstance(x, dict)]
+    heure = datetime.fromtimestamp(t).strftime("%H:%M")
+    texte = f"Reprise au démarrage ({heure}) : {pluriel(len(ok), 'discussion relancée', 'discussions relancées')}"
+    deja = [x for x in r.get("deja_la") or [] if isinstance(x, dict)]
+    if deja:
+        texte += f" · {pluriel(len(deja), 'déjà ouverte', 'déjà ouvertes')}"
+    echecs = ""
+    if ko:
+        echecs = f"{pluriel(len(ko), 'échec')} : " + " · ".join(
+            f"{x.get('titre') or x.get('id') or '?'} ({x.get('raison') or 'raison inconnue'})" for x in ko)
+    bulle = "\n".join([texte] + [f"relancée : {x.get('titre') or x.get('id')}" for x in ok]
+                      + [f"échec : {x.get('titre') or x.get('id')} — {x.get('raison') or 'raison inconnue'}" for x in ko])
+    return texte, echecs, bulle
+
+
 # ------------------------------------------------------------------ arbre (fonctions pures, testées seules)
 def noeud(cle, genre, donnees, enfants=None):
     return {"cle": cle, "genre": genre, "d": donnees, "enfants": list(enfants or []), "gris": False}
@@ -123,13 +268,14 @@ def construire(rep):
         for d in p.get("discussions") or []:
             did = d.get("id")
             sous = agents_en_arbre(did, d.get("agents") or [])
-            sous += [noeud(("x", did, x.get("pid")), "processus", x) for x in d.get("processus") or []]
+            sous += [noeud(("x", did, x.get("pid")), "processus", x)
+                     for x in nommer_processus(list(d.get("processus") or []))]
             enf.append(noeud(("d", did), "discussion", d, sous))
         projets.append(noeud(("p", nom), "projet", p, enf))
     autres = rep.get("autres_processus") or []
     if autres:
         projets.append(noeud(("p", "_autres"), "autres", {"nom": "Autres processus Claude"},
-                             [noeud(("x", "_", x.get("pid")), "processus", x) for x in autres]))
+                             [noeud(("x", "_", x.get("pid")), "processus", x) for x in nommer_processus(list(autres))]))
     return projets
 
 
@@ -163,6 +309,58 @@ def ranger(noeuds, rangs):
         ranger(n["enfants"], rangs)
 
 
+# ------------------------------------------------------------------ geste : un clic sur la ligne = déplier / replier
+class DeplierAuClic(QObject):
+    """Geste de l'onglet Claude (règle 4), posé en FILTRE sur LE tableau commun (pas de 2e composant de liste) : un
+    appui n'importe où sur une ligne qui a des enfants la choisit ET la bascule ; le 2e appui d'un double-clic et
+    l'événement « double-clic » ne rebasculent pas ; Entrée / Espace basculent la ligne choisie. Les lignes sans
+    enfants et tout le reste gardent le comportement commun."""
+
+    def __init__(self, tableau):
+        super().__init__(tableau)
+        self.t = tableau
+        self._dernier_appui = (None, -1e12)       # (clé, heure de l'événement en ms) du dernier basculement
+        tableau.installEventFilter(self)
+
+    def _ligne_sous(self, y):
+        i = self.t.ligne_a(y)
+        return self.t.lignes[i] if i >= 0 else None
+
+    def _deuxieme_appui(self, cle, t_ms):
+        """Vrai si cet appui est le 2e d'un double-clic sur la même ligne (heure de l'événement, pas un minuteur)."""
+        cle0, t0 = self._dernier_appui
+        return cle0 == cle and 0 <= t_ms - t0 < QGuiApplication.styleHints().mouseDoubleClickInterval()
+
+    def eventFilter(self, obj, e):
+        if obj is not self.t:
+            return False
+        genre = e.type()
+        if genre == QEvent.Type.MouseButtonPress and e.button() == Qt.MouseButton.LeftButton \
+                and e.position().y() >= self.t.h_tete:
+            l = self._ligne_sous(e.position().y())
+            if l is None or not l.get("enfants"):
+                return False
+            self.t.setFocus()
+            t = e.timestamp()
+            if self._deuxieme_appui(l["cle"], t):
+                self._dernier_appui = (None, -1e12)     # un 3e appui rapide rebascule (triple = 2 clics)
+            else:
+                self._dernier_appui = (l["cle"], t)
+                self.t.basculer.emit(l["cle"])
+            self.t.choisir(l["cle"])
+            return True
+        if genre == QEvent.Type.MouseButtonDblClick:
+            l = self._ligne_sous(e.position().y())
+            return bool(l is not None and l.get("enfants"))   # le 1er appui a déjà basculé (règle 4)
+        if genre == QEvent.Type.KeyPress and e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) \
+                and self.t.selection is not None:
+            l = self.t.ligne(self.t.selection)
+            if l is not None and l.get("enfants"):
+                self.t.basculer.emit(l["cle"])
+                return True
+        return False
+
+
 # ------------------------------------------------------------------ page
 class PageClaude(QWidget):
     def __init__(self, etat, conf, parent=None, acces=None, horloge=time.time, ouvrir_lien=None):
@@ -192,12 +390,19 @@ class PageClaude(QWidget):
         self.b_avancement.setToolTip(AVANCEMENT)
         self.b_avancement.clicked.connect(lambda: self.ouvrir_lien(self.lien()))
         o.addWidget(self.statut, 1)
+        # J22 (ajout) : compte rendu de la reprise des discussions au démarrage du serveur (« reprise » du relais),
+        # dans la barre d'outils (hauteur fixe : rien ne se décale quand il apparaît), échecs en rouge
+        self.t_reprise = TexteStatut("", droite=False)
+        self.t_reprise_echecs = TexteStatut("", "danger_txt", droite=False)
+        o.addWidget(self.t_reprise, 1)
+        o.addWidget(self.t_reprise_echecs, 1)
         o.addWidget(self.b_avancement)
         lay.addWidget(self.outils)
 
         g = cartes.Grille()
-        self.carte_arbre = cartes.Carte("Discussions", "48 dernières heures")
+        self.carte_arbre = cartes.Carte("Discussions", "toutes, repliées")
         self.tableau = Tableau(COLONNES, arbre=True)
+        self._geste = DeplierAuClic(self.tableau)
         self.tableau.minimum_lignes(6)
         self.tableau.vide = "Lecture des discussions…"
         self.tableau.choisi.connect(self.choisir)
@@ -290,15 +495,16 @@ class PageClaude(QWidget):
         self._montrer_arbre()
         self._montrer_totaux()
         self._statut()
+        self._montrer_reprise()
         self._montrer_detail()
 
     def _replis_defaut(self, noeuds):
-        """Première vue d'un élément : projets, agents (sous-agents visibles) et discussions vivantes dépliés."""
+        """Première vue d'un élément : projets et agents dépliés ; discussions REPLIÉES (J22, n° 7), même ouvertes.
+        Appliqué une seule fois par élément : ensuite seul le geste de Louis change self.deplies."""
         for n in noeuds:
             if n["cle"] not in self._vus:
                 self._vus.add(n["cle"])
-                g = n["genre"]
-                if g in ("projet", "autres", "agent") or (g == "discussion" and n["d"].get("vivante")):
+                if n["genre"] in ("projet", "agent"):
                     self.deplies.add(n["cle"])
             self._replis_defaut(n["enfants"])
 
@@ -310,6 +516,14 @@ class PageClaude(QWidget):
         self._montrer_arbre()
 
     # ---- affichage
+    def _montrer_reprise(self):
+        t, te, bulle = textes_reprise((self.rep or {}).get("reprise"), self.horloge())
+        for w, x in ((self.t_reprise, t), (self.t_reprise_echecs, te)):
+            if w.text() != x:
+                w.setText(x)
+            if w.toolTip() != bulle:
+                w.setToolTip(bulle)
+
     def _statut(self):
         if self.erreur:
             t, r = self.erreur, "danger_txt"
@@ -333,7 +547,7 @@ class PageClaude(QWidget):
     def _ligne(self, n, niveau):
         d, g = n["d"], n["genre"]
         partiel = self.partiel()
-        cel, tons = {}, {}
+        cel, tons, bulle = {}, {}, None
         if g in ("projet", "autres"):
             nb = len(n["enfants"])
             cel = {"nom": str(d.get("nom") or "Projet"), "tokens": tokens_txt(d.get("tokens"), partiel)
@@ -347,7 +561,9 @@ class PageClaude(QWidget):
             cel = {"nom": str(d.get("titre") or "discussion"), "etat": et,
                    "cpu": cpu_txt(d.get("cpu")) if d.get("vivante") else "",
                    "ram": ram_txt(d.get("ram_mo")) if d.get("vivante") else "",
-                   "tokens": tokens_txt(d.get("tokens"), partiel)}
+                   # ancienne discussion (hors de la fenêtre lue par le relais) : jamais « lecture en cours »
+                   "tokens": "—" if d.get("hors_fenetre") and d.get("tokens") is None
+                   else tokens_txt(d.get("tokens"), partiel)}
             tons["etat"] = ton
         elif g == "agent":
             et, ton = ETATS_AGENT.get(d.get("etat"), (str(d.get("etat") or "—"), "doux"))
@@ -355,16 +571,19 @@ class PageClaude(QWidget):
                    "tokens": tokens_txt(d.get("tokens"), partiel)}
             tons = {"etat": ton, "nom": "texte"}
         else:
-            cel = {"nom": f"{d.get('nom') or '?'} · PID {d.get('pid')}", "etat": duree_txt(d.get("duree_s")),
+            lisible = d.get("_nom") or nom_lisible(d.get("nom"))
+            cel = {"nom": f"{lisible} · PID {d.get('pid')}", "etat": duree_txt(d.get("duree_s")),
                    "cpu": cpu_txt(d.get("cpu")), "ram": ram_txt(d.get("ram_mo"))}
             tons = {"nom": "doux"}
+            if lisible != str(d.get("nom") or ""):
+                bulle = f"{lisible} · PID {d.get('pid')} (nom système : {d.get('nom') or '?'})"
         if cel.get("tokens") == LECTURE:
             tons["tokens"] = "discret"
         elif isinstance(cel.get("tokens"), str) and cel["tokens"].startswith("≈"):
             tons["tokens"] = "att_txt"
         return {"cle": n["cle"], "cellules": cel, "tons": tons, "niveau": niveau, "enfants": bool(n["enfants"]),
                 "deplie": n["cle"] in self.deplies, "gris": n["gris"], "fort": g in ("projet", "autres"),
-                "bulles": {"nom": cel.get("nom", "")}}
+                "bulles": {"nom": bulle or cel.get("nom", "")}}
 
     def lignes(self):
         """Lignes de l'arbre, fabriquées seulement quand elles sont peintes ou lues (J6, D3 : 300 projets × 300
@@ -385,7 +604,7 @@ class PageClaude(QWidget):
     def _montrer_arbre(self):
         lignes = self.lignes()
         if not lignes and self.rep is not None:
-            self.tableau.vide = str(self.rep.get("message") or "Aucune discussion ces dernières 48 h.")
+            self.tableau.vide = str(self.rep.get("message") or "Aucune discussion.")
         self.tableau.definir(lignes)
         self.tableau.selection = self.selection
 
@@ -426,6 +645,8 @@ class PageClaude(QWidget):
                 lignes.append(f"{pluriel(len(d.get('discussions') or []), 'discussion')} · "
                               f"{pluriel(d.get('vivantes') or 0, 'ouverte')}")
                 lignes += self._tokens_detail(d.get("tokens"), partiel)
+                if d.get("tokens_partiels_fenetre"):
+                    lignes.append("Tokens des discussions récentes seulement (les anciennes ne sont pas comptées).")
             elif g == "discussion":
                 titre = str(d.get("titre") or "discussion")
                 et = ETATS_DISCUSSION.get(d.get("etat") or "inconnu", (str(d.get("etat")), ""))[0]
@@ -437,9 +658,13 @@ class PageClaude(QWidget):
                 lignes.append(f"{pluriel(len(d.get('agents') or []), 'agent')} · {len(d.get('processus') or [])} processus"
                               + (f" · CPU {cpu_txt(d.get('cpu'))} % · RAM {ram_txt(d.get('ram_mo'))}"
                                  if d.get("vivante") else ""))
-                lignes += self._tokens_detail(d.get("tokens"), partiel)
-                tp, ta = tokens_txt(d.get("tokens_principal"), partiel), tokens_txt(d.get("tokens_agents"), partiel)
-                lignes.append(f"Session principale {tp} · agents {ta}")
+                if d.get("hors_fenetre") and d.get("tokens") is None:
+                    lignes.append("Tokens : non comptés (ancienne discussion, hors de la fenêtre lue par le relais)")
+                else:
+                    lignes += self._tokens_detail(d.get("tokens"), partiel)
+                    tp = tokens_txt(d.get("tokens_principal"), partiel)
+                    ta = tokens_txt(d.get("tokens_agents"), partiel)
+                    lignes.append(f"Session principale {tp} · agents {ta}")
             elif g == "agent":
                 titre = str(d.get("description") or "agent")
                 et = ETATS_AGENT.get(d.get("etat"), (str(d.get("etat") or "—"), ""))[0]
@@ -454,9 +679,9 @@ class PageClaude(QWidget):
                 titre = "Autres processus Claude"
                 lignes.append("Processus du groupe Claude rattachés à aucune discussion ouverte.")
             else:
-                titre = f"{d.get('nom')} · PID {d.get('pid')}"
+                titre = f"{d.get('_nom') or nom_lisible(d.get('nom'))} · PID {d.get('pid')}"
                 lignes.append(("Processus principal de la discussion" if d.get("principal") else
-                               f"Lancé par le PID {d.get('ppid')}"))
+                               f"Lancé par le PID {d.get('ppid')}") + f" · nom système « {d.get('nom') or '?'} »")
                 lignes.append(f"CPU {cpu_txt(d.get('cpu'))} % · RAM {ram_txt(d.get('ram_mo'))} · "
                               f"depuis {duree_txt(d.get('duree_s'))}")
                 lignes.append("Pour l'arrêter : onglet Processus (étiquette « Claude »).")

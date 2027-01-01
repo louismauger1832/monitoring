@@ -20,6 +20,13 @@ Fondations (règle « Réfléchir aux fondations », ~/Projet/CLAUDE.md) :
        de CONFIRMATION_S. La raison d'un refus est montrée telle que le relais la donne.
     4. On ne demande rien quand l'onglet n'est pas affiché (minuteur arrêté sur hideEvent, fenêtre réduite ignorée).
     5. Root : liste seule ; « Arrêter » grisé tant que le programme root n'est pas installé (sudo par Louis).
+    6. (J22, demande de Louis du 01/01/2027) D'abord ce qu'il PEUT arrêter : dans chaque vue, les processus
+       arrêtables viennent en premier (dans l'ordre de la règle 2), puis un intitulé « Ne peuvent pas être arrêtés
+       depuis l'appli » (s'il y a deux groupes) et les autres. UNE seule source de tri (OrdreStable) ; le groupe n'est qu'une partition
+       stable de cet ordre, faite à l'affichage (lignes_visibles). Arrêtable = champ `arretable` du relais (même
+       critère que le POST d'arrêt, lot S2) ; relais plus ancien sans ce champ : repli prudent (root, système, sites
+       et services = non arrêtables). L'intitulé ne se choisit pas (clic ignoré, le clavier le saute) : filtre SauterIntitules sur le
+       Tableau commun (pas de 2e composant de liste).
   Architecture retenue : liste DESSINÉE (ui.listes.Tableau, une seule peinture des lignes visibles) dont l'ordre
   appartient à la page (comparé à : TableauSimple du lot B, un widget par cellule, ~2 400 widgets recréés toutes les
   2 s, rejeté ; QTableView + modèle trié, rejeté car son tri dynamique déplace les lignes sous la souris).
@@ -30,7 +37,7 @@ import time
 from datetime import datetime
 from urllib.parse import quote
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
@@ -217,6 +224,69 @@ def est_root(p):
     return p.get("user") == "root"
 
 
+GROUPES_PROTEGES = ("systeme", "site", "service")   # repli sans champ `arretable` (relais d'avant le J22)
+INTITULE = ("intitule", "non_arretables")             # clé de la ligne d'intitulé (jamais celle d'un processus)
+TEXTE_INTITULE = "Ne peuvent pas être arrêtés depuis l'appli"
+BULLE_INTITULE = ("Processus root, session Claude principale, sites (passer par l'onglet Sites), services "
+                  "protégés, relais… La raison exacte est dans la fiche du processus.")
+
+
+def arretable(p):
+    """Vrai si le relais permet d'arrêter ce processus (règle 6) : son champ `arretable` s'il est là (même critère
+    que le POST d'arrêt) ; sinon repli prudent : ni root, ni système, ni site, ni service."""
+    a = p.get("arretable")
+    if isinstance(a, bool):
+        return a
+    return not est_root(p) and p.get("groupe") not in GROUPES_PROTEGES
+
+
+class SauterIntitules(QObject):
+    """Lignes d'intitulé dans le Tableau COMMUN (Processus : arrêtables / non arrêtables ; Sites › Logs : un
+    intitulé par jour), sans 2e composant de liste : un filtre d'événements posé sur le tableau. Une ligne
+    {"intitule": True} (dessinée en pilule grise) ne se survole pas, ne se choisit pas (clic et double-clic
+    ignorés) ; au clavier, elle est sautée dans le sens du déplacement."""
+
+    def __init__(self, tableau):
+        super().__init__(tableau)
+        self.t = tableau
+        self.avant = None                   # dernière sélection qui n'est pas un intitulé
+        tableau.installEventFilter(self)
+        tableau.choisi.connect(self._choisi)
+
+    def intitule(self, i):
+        t = self.t
+        return 0 <= i < len(t.lignes) and bool(t.lignes[i].get("intitule"))
+
+    def eventFilter(self, obj, e):
+        typ = e.type()
+        if typ in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseMove):
+            i = self.t.ligne_a(e.position().y())
+            if self.intitule(i):
+                if typ == QEvent.Type.MouseMove:
+                    if self.t.survol != -1:
+                        self.t.survol = -1
+                        self.t.update()
+                    self.t.setCursor(Qt.CursorShape.ArrowCursor)
+                else:
+                    self.t.setFocus()
+                return True
+        return False
+
+    def _choisi(self, cle):
+        t = self.t
+        i = t._index.get(cle, -1)
+        if not self.intitule(i):
+            self.avant = cle
+            return
+        a = t._index.get(self.avant, -1)
+        j = i + 1 if a < i else i - 1
+        if 0 <= j < len(t.lignes) and not self.intitule(j):
+            t.choisir(t.lignes[j]["cle"])
+        else:
+            t.selection = self.avant
+            t.update()
+
+
 class ListeDifferentielle(object):
     """Liste des processus tenue à jour par /v3/processus?base=<t> (relais : tension_servs/monitoring_v4_processus).
 
@@ -368,6 +438,7 @@ class PageProcessus(QWidget):
         self.tableau.minimum_lignes(6)
         self.tableau.tri = self.tri
         self.tableau.choisi.connect(self.choisir)
+        self.intitules = SauterIntitules(self.tableau)
         self.tableau.tri_demande.connect(self.demander_tri)
         self.carte_liste.corps.addWidget(self.tableau, 1)
         aide = "Ordre gelé tant que la souris est sur la liste ; sinon reclassé à chaque relevé."
@@ -581,20 +652,34 @@ class PageProcessus(QWidget):
         self._statut()
 
     def lignes_visibles(self):
-        """Clés montrées dans la vue courante, dans l'ordre (filtre de la vue et du champ de recherche)."""
+        """Clés des processus montrés dans la vue courante (filtre de la vue et du champ de recherche) : arrêtables
+        d'abord, puis les autres, chacun des deux groupes dans l'ordre de la règle commune (règle 6)."""
         texte = self.filtre.text().strip().casefold()
         root = self.vue == "root"
-        res = []
+        oui, non = [], []
         for k in self._ordre:
             p = self._proc.get(k)
             if p is None or est_root(p) != root:
                 continue
             if texte and texte not in str(p.get("nom") or "").casefold() and texte != str(p.get("pid")):
                 continue
-            res.append(k)
-        return res
+            (oui if arretable(p) else non).append(k)
+        return oui + non
+
+    def lignes_affichees(self):
+        """Lignes du tableau : les processus de lignes_visibles, avec l'intitulé entre les deux groupes (seulement
+        s'il y a deux groupes : la vue Root, toute non arrêtable, le dit déjà par sa fiche et son titre)."""
+        cles = self.lignes_visibles()
+        for i, k in enumerate(cles):
+            if not arretable(self._proc[k]):
+                return cles[:i] + [INTITULE] + cles[i:] if i else cles
+        return cles
 
     def _ligne(self, k):
+        if k == INTITULE:
+            return {"cle": k, "intitule": True, "cellules": {"nom": TEXTE_INTITULE},
+                    "pilules": {"nom": (TEXTE_INTITULE, "eteint")}, "bulles": {
+                c.cle: BULLE_INTITULE for c in COLONNES}}
         p = self._proc[k]
         fini = k in self._termines
         g = p.get("groupe")
@@ -610,7 +695,7 @@ class PageProcessus(QWidget):
                 "bulles": {"nom": f"{p.get('nom')} · unité {p.get('unite') or '—'}"}}
 
     def _montrer_liste(self):
-        cles = self.lignes_visibles()
+        cles = self.lignes_affichees()
         self.tableau.vide = ("Chargement…" if self.releve is None and self.erreur is None else
                              (self.erreur or ("Aucun processus ne correspond." if self.filtre.text().strip()
                                               else "Aucun processus.")))
@@ -695,7 +780,7 @@ class PageProcessus(QWidget):
 
     # ------------------------------------------------------------------ sélection et fiche
     def choisir(self, cle):
-        if cle == self.selection and cle is not None:
+        if cle == INTITULE or (cle == self.selection and cle is not None):
             return
         self.annuler_arret()
         self.selection = cle

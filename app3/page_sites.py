@@ -28,6 +28,14 @@ Fondations (règle « Réfléchir aux fondations », ~/Projet/CLAUDE.md) :
   (comparé à : boutons dans chaque ligne, rejeté car 20 boutons à rendre immobiles et une confirmation qui pousserait
   la ligne suivante ; menu contextuel, rejeté car le 2e clic d'un double-clic tombe sur une entrée du menu).
   Sous-onglets : Sites · Programmation · Logs · Incidents (ui.cartes.SousOnglets), une seule vue montrée à la fois.
+  Logs refaits au J22 (Louis, 01/01/2027 : « les logs, ils sont pas beaux ») : même langage que la Vue d'ensemble.
+    En haut le choix du site et de la période (une ligne) ; puis 4 cartes-chiffres (connexions, appareils,
+    réponses en erreur, temps de réponse médian) ; puis la liste, réduite à ce qui se lit (heure, appareil, page,
+    code coloré avec son sens en infobulle, durée ; méthode seulement si ce n'est pas GET ; propriétaire en
+    infobulle et dans la carte Appareils) et, si la période couvre plusieurs jours, un intitulé par jour
+    (« Aujourd'hui · 12 connexions ») qui ne se choisit pas (filtre page_processus.SauterIntitules sur le
+    Tableau commun) ; à droite, les appareils avec leur part des connexions. Rien n'est demandé de plus au
+    relais (même /v3/logs).
 Navigation : filtrer({"site": id} | {"service": nom}) depuis la Vue d'ensemble ; filtrer({"vue": "logs"}) depuis Tailscale.
 Python 3.9 (PC de Louis) : pas de syntaxe 3.10+.
 """
@@ -118,6 +126,12 @@ def instant(iso):
 def heure_iso(iso, maintenant=None):
     t = instant(iso)
     return heure_txt(t, maintenant) if t else "—"
+
+
+def proprietaire_txt(p):
+    """Propriétaire lisible, jamais une adresse e-mail (coupé avant « @ »)."""
+    p = str(p or "").strip()
+    return (p.split("@", 1)[0].strip() if "@" in p else p) or "propriétaire inconnu"
 
 
 # ================================================================================================ état d'un site
@@ -524,13 +538,55 @@ COLONNES_ACTIONS = [Colonne("heure", "Heure", 92, "g", False), Colonne("site", "
 COLONNES_PROG = [Colonne("tache", "Tâche", 0, "g", False), Colonne("quand", "Quand", 128, "g", False, 470),
                  Colonne("heure", "Heure", 54, "d", False), Colonne("prochaine", "Prochaine", 96, "d", False, 640),
                  Colonne("derniere", "Dernière", 150, "g", False, 790), Colonne("etat", "État", 96, "g", False)]
-COLONNES_LOGS = [Colonne("heure", "Heure", 122, "g", False), Colonne("appareil", "Appareil", 160, "g", False),
-                 Colonne("proprio", "Propriétaire", 130, "g", False, 720), Colonne("page", "Page", 0, "g", False),
-                 Colonne("methode", "Méth.", 52, "g", False, 800), Colonne("code", "Code", 60, "g", False),
-                 Colonne("ms", "ms", 52, "d", False, 660)]
+COLONNES_LOGS = [Colonne("heure", "Heure", 96, "g", False), Colonne("appareil", "Appareil", 150, "g", False),
+                 Colonne("methode", "", 70, "g", False, 760), Colonne("page", "Page", 0, "g", False),
+                 Colonne("code", "Réponse", 66, "g", False), Colonne("ms", "Durée", 64, "d", False, 600)]
 COLONNES_APPAREILS = [Colonne("appareil", "Appareil", 0, "g", False),
-                      Colonne("proprio", "Propriétaire", 110, "g", False, 420),
-                      Colonne("nb", "Nb", 44, "d", False), Colonne("derniere", "Dernière", 92, "d", False, 300)]
+                      Colonne("nb", "Connexions", 80, "d", False), Colonne("part", "Part", 48, "d", False, 330),
+                      Colonne("derniere", "Dernière", 76, "d", False, 390)]
+SENS_CODE = {2: "réussi", 3: "redirigé", 4: "refusé ou introuvable", 5: "erreur du site"}
+
+
+def code_txt(code):
+    """(texte de la pilule, jeton de couleur, infobulle) d'un code HTTP de journal."""
+    if not _num(code):
+        return "—", "eteint", "réponse inconnue"
+    c = int(code)
+    ton = "ok" if c < 400 else ("attention" if c < 500 else "danger")
+    return str(c), ton, f"{c} : {SENS_CODE.get(c // 100, 'réponse inhabituelle')}"
+
+
+def duree_ms_txt(ms):
+    if not _num(ms):
+        return "—"
+    return f"{nombre(ms)} ms" if ms < 1000 else f"{nombre(ms / 1000, 1)} s"
+
+
+def jour_txt(t, maintenant):
+    """« Aujourd'hui », « Hier », « mercredi 30/12 » (jour local de t)."""
+    d, m = datetime.fromtimestamp(t).date(), datetime.fromtimestamp(maintenant).date()
+    if d == m:
+        return "Aujourd'hui"
+    if (m - d).days == 1:
+        return "Hier"
+    return f"{JOURS_LONGS[d.weekday()]} {d.strftime('%d/%m')}" + (f"/{d.year}" if d.year != m.year else "")
+
+
+def resume_logs(connexions, maintenant):
+    """Chiffres des 4 cartes (sans Qt) : nombre, dernière heure, appareils, le plus actif, erreurs, médiane, max."""
+    cs = [c for c in connexions if isinstance(c, dict)]
+    apps = {}
+    for c in cs:
+        k = c.get("appareil") or c.get("ip") or "(inconnu)"
+        apps[k] = apps.get(k, 0) + 1
+    ms = sorted(c["ms"] for c in cs if _num(c.get("ms")))
+    erreurs = sum(1 for c in cs if _num(c.get("code")) and c["code"] >= 400)
+    haut = max(apps.items(), key=lambda kv: kv[1]) if apps else None
+    return {"nb": len(cs), "heure": sum(1 for c in cs if _num(c.get("t")) and c["t"] >= maintenant - 3600),
+            "appareils": len(apps), "plus_actif": haut, "erreurs": erreurs,
+            "mediane": ms[len(ms) // 2] if ms else None, "max": ms[-1] if ms else None}
+
+
 COLONNES_DISPO = [Colonne("site", "Site", 0, "g", False), Colonne("dispo", "Disponibilité", 100, "d", False),
                   Colonne("nb", "Arrêts", 60, "d", False), Colonne("hors", "Hors ligne", 84, "d", False),
                   Colonne("depuis", "Surveillé depuis", 120, "d", False, 560)]
@@ -726,33 +782,42 @@ class PageSites(QWidget):
 
     def _construire_logs(self, lay):
         g = cartes.Grille()
-        self.carte_logs = cartes.Carte("Connexions", "")
-        # 2 lignes (G2 : à 960 px et à 125 %, sites + périodes + aide ne tiennent pas sur une seule)
-        zl, ll = ligne_boutons(10)
+        # ligne 0 : site et période (une ligne, hors carte), aide des pages cachées à droite
+        zl, ll = ligne_boutons(14)
         self.logs_site = ChoixCompact([(s, NOMS[s]) for s in ORDRE_SITES])
         self.logs_site.change.connect(self.choisir_site_logs)
         self.logs_periode = ChoixCompact(PERIODES_LOGS, courant="86400")
         self.logs_periode.change.connect(lambda s: self.choisir_periode_logs(int(s)))
         ll.addWidget(self.logs_site)
         ll.addStretch(1)
-        self.carte_logs.corps.addWidget(zl)
-        zl, ll = ligne_boutons(10)
         ll.addWidget(self.logs_periode)
-        ll.addStretch(1)
-        self.aide_logs = cartes.Texte("(inconnue) · (masquée) ?", "discret", 12, 600)
-        self.aide_logs.setToolTip(BULLE_INCONNUE + "\n\n" + BULLE_MASQUEE)
-        self.aide_logs.setCursor(Qt.CursorShape.WhatsThisCursor)
-        ll.addWidget(self.aide_logs)
-        self.carte_logs.corps.addWidget(zl)
+        self.ligne_logs = zl
+        g.ajouter(zl, 0, 0, 1, 4)
+        # ligne 1 : 4 cartes-chiffres (même composant que la Vue d'ensemble)
+        from .vue_ensemble import CarteVue
+        self.cartes_logs = {"nb": CarteVue("Connexions", g, 1), "appareils": CarteVue("Appareils", g, 1),
+                            "erreurs": CarteVue("Réponses en erreur", g, 1), "duree": CarteVue("Temps de réponse", g, 1)}
+        for i, c in enumerate(self.cartes_logs.values()):
+            g.ajouter(c.widget, 1, i)
+            c.montrer("—", "", "lecture…", [""])
+        # ligne 2 : la liste (3 colonnes) et les appareils
+        self.carte_logs = cartes.Carte("Connexions", "")
+        from .page_processus import SauterIntitules
         self.tableau_logs = Tableau(COLONNES_LOGS)
-        self.tableau_logs.minimum_lignes(5)
+        self.intitules_logs = SauterIntitules(self.tableau_logs)
+        self.tableau_logs.minimum_lignes(4)
         self.carte_logs.corps.addWidget(self.tableau_logs, 1)
         self.message_logs = cartes.Texte("", "doux", 12.5, 500)
         self.message_logs.setWordWrap(True)
         self.carte_logs.corps.addWidget(self.message_logs)
+        self.aide_logs = cartes.TexteLeger("Pages « (masquée) » : donnée privée cachée par le relais · « (inconnue) » : "
+                                           "page que le site n'a pas reconnue", "discret", 12, 500)
+        self.aide_logs.setToolTip(BULLE_INCONNUE + "\n\n" + BULLE_MASQUEE)
+        self.aide_logs.setCursor(Qt.CursorShape.WhatsThisCursor)
+        self.carte_logs.corps.addWidget(self.aide_logs)
         self.carte_appareils = cartes.Carte("Appareils", "")
         self.tableau_appareils = Tableau(COLONNES_APPAREILS)
-        self.tableau_appareils.minimum_lignes(4)
+        self.tableau_appareils.minimum_lignes(3)
         self.tableau_appareils.choisi.connect(self.choisir_appareil)
         self.carte_appareils.corps.addWidget(self.tableau_appareils, 1)
         self.b_tous_appareils = cartes.Bouton("Tous les appareils")
@@ -761,10 +826,11 @@ class PageSites(QWidget):
         aide = cartes.Texte("Choisir un appareil filtre les connexions.", "discret", 12, 500)
         aide.setWordWrap(True)
         self.carte_appareils.corps.addWidget(aide)
-        g.ajouter(self.carte_logs, 0, 0)
-        g.ajouter(self.carte_appareils, 0, 1)
-        g.grille.setColumnStretch(0, 5)
-        g.grille.setColumnStretch(1, 2)
+        g.ajouter(self.carte_logs, 2, 0, 1, 3)
+        g.ajouter(self.carte_appareils, 2, 3)
+        for k in range(4):
+            g.grille.setColumnStretch(k, 1)
+        g.grille.setRowStretch(2, 1)
         lay.addWidget(g, 1)
         g.hide()
         self.vues["logs"] = g
@@ -830,8 +896,7 @@ class PageSites(QWidget):
         self.carte_ajout.setMinimumWidth(form + bord)
         self.carte_prog.setMinimumWidth(max(self.b_suspendre.largeur_fixe + 10 + self.b_reprendre.largeur_fixe,
                                             self.b_confirmer_suppr.largeur_fixe) + bord)
-        self.carte_logs.setMinimumWidth(max(self.logs_site.sizeHint().width(), self.logs_periode.sizeHint().width()
-                                            + 10 + self.aide_logs.sizeHint().width()) + bord)
+        self.carte_logs.setMinimumWidth(360)
         self.carte_appareils.setMinimumWidth(self.b_tous_appareils.width() + bord)
         self.carte_dispo.setMinimumWidth(self.inc_periode.sizeHint().width() + 10 + self.b_tous_sites.width() + bord)
         self.ligne_conf_suppr.setFixedHeight(h)
@@ -1422,6 +1487,9 @@ class PageSites(QWidget):
 
     # ------------------------------------------------------------------ logs
     def choisir_site_logs(self, sid):
+        if self.logs_site.courant != sid:                  # appel direct (navigation) : le choix affiché suit
+            self.logs_site.courant = sid
+            self.logs_site.boutons[sid].setChecked(True)
         self.logs["site"] = sid
         self.logs["appareil"] = None
         self.logs["donnees"] = None
@@ -1463,25 +1531,46 @@ class PageSites(QWidget):
         d = self.logs["donnees"] or {}
         maintenant = self.horloge()
         filtre = self.logs["appareil"]
-        lignes = []
-        for i, c in enumerate(d.get("connexions") or []):
-            if not isinstance(c, dict):
-                continue
+        connexions = [c for c in d.get("connexions") or [] if isinstance(c, dict)]
+        jours = {datetime.fromtimestamp(c["t"]).date() for c in connexions if _num(c.get("t"))}
+        par_jour = len(jours) > 1                  # intitulés de jour seulement si la période en couvre plusieurs
+        montrees = []
+        for i, c in enumerate(connexions):
             app = c.get("appareil") or c.get("ip") or "(inconnu)"
-            if filtre is not None and app != filtre:
-                continue
+            if filtre is None or app == filtre:
+                montrees.append((i, c, app))
+        nb_jour = {}
+        if par_jour:
+            for _i, c, _a in montrees:
+                if _num(c.get("t")):
+                    k = datetime.fromtimestamp(c["t"]).date()
+                    nb_jour[k] = nb_jour.get(k, 0) + 1
+        lignes, jour_courant = [], None
+        for i, c, app in montrees:
+            t = c.get("t")
+            if par_jour and _num(t):
+                j = datetime.fromtimestamp(t).date()
+                if j != jour_courant:
+                    jour_courant = j
+                    titre = f"{jour_txt(t, maintenant)} · {pluriel(nb_jour.get(j, 0), 'connexion')}"
+                    lignes.append({"cle": ("jour", j.isoformat()), "intitule": True, "cellules": {"heure": titre},
+                                   "pilules": {"heure": (titre, "eteint")}})
             page = str(c.get("page") or "—")
             bulle_page = BULLE_INCONNUE if page == "(inconnue)" else (BULLE_MASQUEE if page == "(masquée)" else page)
-            code = c.get("code")
-            ton = "ok" if _num(code) and code < 400 else ("attention" if _num(code) and code < 500 else "danger")
-            lignes.append({"cle": i, "cellules": {"heure": heure_txt(c.get("t"), maintenant, secondes=True),
-                                                  "appareil": app, "proprio": str(c.get("proprietaire") or "—"),
-                                                  "page": page, "methode": str(c.get("methode") or ""),
-                                                  "ms": nombre(c.get("ms")) if _num(c.get("ms")) else "—"},
-                           "pilules": {"code": (str(code) if code is not None else "—", ton)},
-                           "tons": {"page": "discret" if page in ("(inconnue)", "(masquée)") else "texte"},
-                           "bulles": {"page": bulle_page,
-                                      "appareil": f"{app} · {c.get('ip') or 'adresse inconnue'}"}})
+            texte, ton, sens = code_txt(c.get("code"))
+            methode = str(c.get("methode") or "")
+            proprio = proprietaire_txt(c.get("proprietaire"))
+            heure = (datetime.fromtimestamp(t).strftime("%H:%M:%S") if par_jour and _num(t)
+                     else heure_txt(t, maintenant, secondes=True))
+            lignes.append({"cle": i, "cellules": {"heure": heure, "appareil": app, "page": page,
+                                                  "methode": "" if methode == "GET" else methode,
+                                                  "ms": duree_ms_txt(c.get("ms"))},
+                           "pilules": {"code": (texte, ton)},
+                           "tons": {"page": "discret" if page in ("(inconnue)", "(masquée)") else "texte",
+                                    "appareil": "doux" if not c.get("appareil") else "texte",
+                                    "methode": "discret", "heure": "doux"},
+                           "bulles": {"page": bulle_page, "code": sens, "methode": methode,
+                                      "appareil": f"{app} · {proprio} · {c.get('ip') or 'adresse inconnue'}"}})
         if self.logs["erreur"]:
             vide = self.logs["erreur"]
         elif self.logs["donnees"] is None:
@@ -1491,25 +1580,31 @@ class PageSites(QWidget):
         self.tableau_logs.vide = vide
         self.tableau_logs.definir(lignes)
         apps = []
+        total = sum(a.get("nb") or 0 for a in d.get("appareils") or [] if isinstance(a, dict) and _num(a.get("nb")))
         for a in d.get("appareils") or []:
             if not isinstance(a, dict):
                 continue
             cle = a.get("appareil") or a.get("ip") or "(inconnu)"
-            apps.append({"cle": cle, "cellules": {"appareil": cle, "proprio": str(a.get("proprietaire") or "—"),
-                                                  "nb": nombre(a.get("nb")),
+            part = (a.get("nb") / total) if total and _num(a.get("nb")) else 0
+            apps.append({"cle": cle, "cellules": {"appareil": cle, "nb": nombre(a.get("nb")),
+                                                  "part": f"{nombre(100 * part, 0)} %",
                                                   "derniere": heure_iso(a.get("derniere"), maintenant)},
-                         "bulles": {"appareil": f"{cle} · {a.get('ip') or 'adresse inconnue'}"}})
+                         "tons": {"appareil": "doux" if not a.get("appareil") else "texte"},
+                         "part": part,
+                         "bulles": {"appareil": f"{cle} · {proprietaire_txt(a.get('proprietaire'))} · "
+                                                f"{a.get('ip') or 'adresse inconnue'}"}})
         self.tableau_appareils.vide = "Aucun appareil." if self.logs["donnees"] is not None else "…"
         self.tableau_appareils.definir(apps)
         self.tableau_appareils.selection = filtre
         nom = NOMS.get(self.logs["site"], "")
-        self.carte_logs.definir_titre(f"Connexions · {nom}")
+        self.carte_logs.definir_titre(f"Connexions · {nom}" + (f" · {filtre}" if filtre else ""))
         nb = d.get("nb")
         etiquette = ""
         if self.logs["donnees"] is not None:
-            etiquette = pluriel(len(lignes), "connexion") + (" (les plus récentes)" if d.get("tronque") else "")
+            etiquette = pluriel(len(montrees), "connexion") + (" (les plus récentes)" if d.get("tronque") else "")
         self.poser_etiquette(self.carte_logs, etiquette)
         self.poser_etiquette(self.carte_appareils, pluriel(len(apps), "appareil") if self.logs["donnees"] else "")
+        self._montrer_cartes_logs(connexions, maintenant)
         msg = ""
         if self.logs["donnees"] is not None:
             if d.get("installe") is False:
@@ -1517,7 +1612,29 @@ class PageSites(QWidget):
             elif d.get("tronque"):
                 msg = f"Seules les {nombre(nb)} connexions les plus récentes de la période sont montrées."
         poser_message(self.message_logs, msg, "att_txt" if d.get("installe") is False else "doux")
+        self.message_logs.setVisible(bool(msg))
         self._statut()
+
+    def _montrer_cartes_logs(self, connexions, maintenant):
+        c = self.cartes_logs
+        if self.logs["donnees"] is None:
+            for k in c.values():
+                k.montrer("—", "", "lecture…" if not self.logs["erreur"] else "illisible", [""])
+            return
+        r = resume_logs(connexions, maintenant)
+        periode = dict(PERIODES_LOGS).get(str(self.logs["periode"]), "")
+        c["nb"].montrer(nombre(r["nb"]), "", f"sur {periode}",
+                        [f"dont {nombre(r['heure'])} dans la dernière heure" if r["nb"] else "aucune"])
+        c["appareils"].montrer(nombre(r["appareils"]), "", "différents",
+                               [f"le plus actif : {r['plus_actif'][0]} ({nombre(r['plus_actif'][1])})"
+                                if r["plus_actif"] else ""])
+        part = f"{nombre(100 * r['erreurs'] / r['nb'], 0)} % des connexions" if r["nb"] else ""
+        c["erreurs"].montrer(nombre(r["erreurs"]), "", "codes 400 et plus", [part])
+        if r["mediane"] is None:
+            c["duree"].montrer("—", "", "médiane", [""])
+        else:
+            v = duree_ms_txt(r["mediane"]).split(" ")
+            c["duree"].montrer(v[0], v[1], "médiane", [f"le plus lent : {duree_ms_txt(r['max'])}"])
 
     # ------------------------------------------------------------------ incidents + historique
     def choisir_jours_incidents(self, j):
