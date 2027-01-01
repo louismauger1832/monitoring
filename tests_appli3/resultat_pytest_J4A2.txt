@@ -1,0 +1,83 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.5, pytest-9.2.0, pluggy-1.7.0 -- /home/louis/Projet/monitoring/working/venv/bin/python
+rootdir: /home/louis/Projet/monitoring/working
+collecting ... collected 61 items
+
+tests_appli3/test_tailscale_systeme.py::test_proprietaire_jamais_une_adresse_mail PASSED [  1%]
+tests_appli3/test_tailscale_systeme.py::test_ordre_fixe_serveurs_puis_noms_jamais_par_etat PASSED [  3%]
+tests_appli3/test_tailscale_systeme.py::test_vu_il_y_a_compte_sur_l_horloge_du_serveur PASSED [  4%]
+tests_appli3/test_tailscale_systeme.py::test_latence_trous_et_resume PASSED [  6%]
+tests_appli3/test_tailscale_systeme.py::test_versions_installees_par_pc PASSED [  8%]
+tests_appli3/test_tailscale_systeme.py::test_sha256_en_deux_lignes_completes PASSED [  9%]
+tests_appli3/test_tailscale_systeme.py::test_tailscale_rien_demande_onglet_cache_puis_lecture PASSED [ 11%]
+tests_appli3/test_tailscale_systeme.py::test_tailscale_copier_l_adresse PASSED [ 13%]
+tests_appli3/test_tailscale_systeme.py::test_tailscale_rien_ne_bouge_sous_la_souris PASSED [ 14%]
+tests_appli3/test_tailscale_systeme.py::test_tailscale_lien_vers_les_journaux_des_sites PASSED [ 16%]
+tests_appli3/test_tailscale_systeme.py::test_systeme_etat_toutes_les_parties PASSED [ 18%]
+tests_appli3/test_tailscale_systeme.py::test_systeme_une_partie_en_panne_ne_cache_pas_les_autres PASSED [ 19%]
+tests_appli3/test_tailscale_systeme.py::test_systeme_latence_24h_7j PASSED [ 21%]
+tests_appli3/test_tailscale_systeme.py::test_systeme_latence_reponse_d_une_periode_quittee_ignoree PASSED [ 22%]
+tests_appli3/test_tailscale_systeme.py::test_systeme_applis PASSED       [ 24%]
+tests_appli3/test_tailscale_systeme.py::test_coffre_meme_entrees_que_la_2_0 PASSED [ 26%]
+tests_appli3/test_tailscale_systeme.py::test_coffre_supprimer_en_deux_clics_a_deux_endroits PASSED [ 27%]
+tests_appli3/test_tailscale_systeme.py::test_coffre_valeur_affichee_10s_puis_masquee PASSED [ 29%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_lu_seulement_au_geste_puis_oublie_apres_le_delai PASSED [ 31%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_copie_puis_presse_papiers_vide PASSED [ 32%]
+tests_appli3/test_tailscale_systeme.py::test_presse_papiers_ne_vide_pas_ce_que_louis_a_copie_ensuite PASSED [ 34%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_recache_quand_la_page_est_quittee PASSED [ 36%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_reponse_apres_cacher_jamais_montree PASSED [ 37%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_refuse_message_sans_secret PASSED [ 39%]
+tests_appli3/test_tailscale_systeme.py::test_direct_jeton_vrai_delai_30s PASSED [ 40%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_ni_selection_ni_menu_ni_ctrl_c PASSED [ 42%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[960-pale] PASSED [ 44%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[960-vif] PASSED [ 45%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[1100-pale] PASSED [ 47%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[1100-vif] PASSED [ 49%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[1366-pale] PASSED [ 50%]
+tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[1366-vif] PASSED [ 52%]
+tests_appli3/test_tailscale_systeme.py::test_coffre_double_clic_sur_confirmer_une_seule_suppression[True] PASSED [ 54%]
+tests_appli3/test_tailscale_systeme.py::test_coffre_double_clic_sur_confirmer_une_seule_suppression[False] PASSED [ 55%]
+tests_appli3/test_tailscale_systeme.py::test_etiquettes_ne_croisent_jamais_le_titre[pale] PASSED [ 57%]
+tests_appli3/test_tailscale_systeme.py::test_etiquettes_ne_croisent_jamais_le_titre[vif] PASSED [ 59%]
+tests_appli3/test_tailscale_systeme.py::test_boutons_du_coffre_dans_leur_carte[pale] PASSED [ 60%]
+tests_appli3/test_tailscale_systeme.py::test_boutons_du_coffre_dans_leur_carte[vif] PASSED [ 62%]
+tests_appli3/test_tailscale_systeme.py::test_etat_960_lignes_sans_chevauchement PASSED [ 63%]
+tests_appli3/test_tailscale_systeme.py::test_tailscale_etat_avant_le_proprietaire PASSED [ 65%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[__init__.py] PASSED          [ 67%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[__main__.py] PASSED          [ 68%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[alertes.py] PASSED           [ 70%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[client.py] PASSED            [ 72%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[etat.py] PASSED              [ 73%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[fenetre.py] PASSED           [ 75%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[onglets.py] PASSED           [ 77%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[page_batterie.py] PASSED     [ 78%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[page_blocnotes.py] PASSED    [ 80%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[page_claude.py] PASSED       [ 81%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[page_processus.py] PASSED    [ 83%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[page_reglages.py] PASSED     [ 85%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[page_sites.py] PASSED        [ 86%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[page_systeme.py] PASSED      [ 88%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[page_tailscale.py] PASSED    [ 90%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[page_terminal.py] PASSED     [ 91%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[pages.py] PASSED             [ 93%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[reglages.py] PASSED          [ 95%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[requetes.py] PASSED          [ 96%]
+tests_appli3/test_py39.py::test_syntaxe_3_9[vue_ensemble.py] PASSED      [ 98%]
+tests_appli3/test_py39.py::test_fichiers_controles PASSED                [100%]
+
+=============================== warnings summary ===============================
+tests_appli3/test_tailscale_systeme.py::test_jeton_ni_selection_ni_menu_ni_ctrl_c
+tests_appli3/test_tailscale_systeme.py::test_jeton_ni_selection_ni_menu_ni_ctrl_c
+tests_appli3/test_tailscale_systeme.py::test_jeton_ni_selection_ni_menu_ni_ctrl_c
+tests_appli3/test_tailscale_systeme.py::test_jeton_ni_selection_ni_menu_ni_ctrl_c
+  /home/louis/Projet/monitoring/working/tests_appli3/test_tailscale_systeme.py:686: DeprecationWarning: Function: 'QContextMenuEvent.QContextMenuEvent(QContextMenuEvent.Reason reason, const QPoint &pos)' is marked as deprecated, please check the documentation for more information.
+    QApplication.sendEvent(w, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(5, 5)))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 5 durations ==============================
+39.34s call     tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[1366-pale]
+37.66s call     tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[1366-vif]
+37.61s call     tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[1100-vif]
+34.62s call     tests_appli3/test_tailscale_systeme.py::test_jeton_long_rien_ne_bouge[1100-pale]
+30.74s call     tests_appli3/test_tailscale_systeme.py::test_direct_jeton_vrai_delai_30s
+================== 61 passed, 4 warnings in 368.54s (0:06:08) ==================

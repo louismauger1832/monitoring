@@ -1,0 +1,7 @@
+{
+ "protocole": "python -m app3 hors écran, Vue d'ensemble affichée, CPU sur 60 s après 20 s",
+ "cpu_repos_60s_pct_d_un_coeur_pale": 2.48,
+ "cpu_repos_60s_pct_d_un_coeur_vif": 2.43,
+ "historique_octets_par_minute": 1243,
+ "historique_mo_par_heure": 0.075
+}

@@ -1,0 +1,22 @@
+# Nouveaux tests v2 (verdict J4 A1) rejoués sur le code v1 archivé (archive/J4A1_v1_20261224) : doivent échouer pour les points 1, 2, 4, 6
+tests_appli3/test_sites.py::test_boutons_immobiles FAILED                [ 11%]
+tests_appli3/test_sites.py::test_pastille_longue_ne_deplace_aucun_bouton[1100] FAILED [ 22%]
+tests_appli3/test_sites.py::test_pastille_longue_ne_deplace_aucun_bouton[1310] FAILED [ 33%]
+tests_appli3/test_sites.py::test_double_clic_n_envoie_rien[eteindre] PASSED [ 44%]
+tests_appli3/test_sites.py::test_double_clic_n_envoie_rien[pause] PASSED [ 55%]
+tests_appli3/test_sites.py::test_double_clic_n_envoie_rien[relancer] PASSED [ 66%]
+tests_appli3/test_sites.py::test_pilule_eteint_durable_lisible FAILED    [ 77%]
+tests_appli3/test_sites.py::test_textes_de_pastille FAILED               [ 88%]
+tests_appli3/test_sites.py::test_supprimer_double_clic_aux_coins_toutes_largeurs FAILED [100%]
+E                   AssertionError: ('pale', 904, {'pastilles': {'orbit': {'etat': 'eteint', 'durable': True}}})
+E           AssertionError: pastille longue (pale, 1100)
+E           AssertionError: pastille longue (pale, 1310)
+E       AssertionError: contraste de la pilule « Éteint durable »
+E                   AssertionError: « Supprimer » a bougé au 1er clic (pale, 904)
+FAILED tests_appli3/test_sites.py::test_boutons_immobiles - AssertionError: (...
+FAILED tests_appli3/test_sites.py::test_pastille_longue_ne_deplace_aucun_bouton[1100]
+FAILED tests_appli3/test_sites.py::test_pastille_longue_ne_deplace_aucun_bouton[1310]
+FAILED tests_appli3/test_sites.py::test_pilule_eteint_durable_lisible - Asser...
+FAILED tests_appli3/test_sites.py::test_textes_de_pastille - AttributeError: ...
+FAILED tests_appli3/test_sites.py::test_supprimer_double_clic_aux_coins_toutes_largeurs
+================= 6 failed, 3 passed, 25 deselected in 15.60s ==================

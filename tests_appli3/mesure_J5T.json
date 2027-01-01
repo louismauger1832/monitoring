@@ -1,0 +1,13 @@
+{
+  "A_terminal_affiche_sans_session": 0.32,
+  "B_terminal_affiche_3_sessions": 1.48,
+  "C_vue_ensemble_3_sessions_cachees": 2.72,
+  "sessions_toujours_ouvertes": [
+    "connecte",
+    "connecte",
+    "connecte"
+  ],
+  "keepalive_s": 20,
+  "duree_s": 60,
+  "cpu": "pourcentage d'UN cœur, processus de l'appli seul (le faux serveur ssh est un autre processus)"
+}

@@ -1,0 +1,8 @@
+PASSED tests_appli3/test_sites.py::test_c1_qui_a_voulu_scenarios_du_relecteur[Louis (page) 10:00 puis t\xe2che pause 10:03]
+PASSED tests_appli3/test_sites.py::test_c1_qui_a_voulu_scenarios_du_relecteur[t\xe2che pause 10:00 puis Louis (page) 10:03]
+PASSED tests_appli3/test_sites.py::test_c1_qui_a_voulu_scenarios_du_relecteur[t\xe2che pause 10:00 puis Louis autre PC 10:01]
+PASSED tests_appli3/test_sites.py::test_c1_qui_a_voulu_scenarios_du_relecteur[Louis 10:00, appli relanc\xe9e, historique pas lu]
+PASSED tests_appli3/test_sites.py::test_c1_qui_a_voulu_scenarios_du_relecteur[t\xe2che pause 10:00 supprim\xe9e ensuite, historique lu]
+FAILED tests_appli3/test_sites.py::test_c1_qui_a_voulu_scenarios_du_relecteur[Louis autre PC 10:00 puis t\xe2che Relancer rat\xe9e 10:01:30]
+FAILED tests_appli3/test_sites.py::test_c1_historique_lu_une_fois_pour_attribuer
+2 failed, 5 passed, 52 deselected in 8.62s

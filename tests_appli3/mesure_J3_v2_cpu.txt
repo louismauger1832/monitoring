@@ -1,0 +1,5 @@
+Remesure CPU J3 v2 (méthode rj3/mes.py, 60 s après 15 s, banc_v, 1366x768) — 24/12/2026
+mes2/mes_v2_e.out: {"pale_vue": [1.16, 1.67], "pale_batterie": [0.94], "pale_batterie_stats": [0.15], "vif_vue": [1.47, 2.31], "vif_batterie": [1.9], "vif_batterie_stats": [0.62]}
+mes2/mes_v2_f.out: {"pale_vue": [1.66, 1.85], "pale_batterie": [1.42], "pale_batterie_stats": [0.24], "vif_vue": [2.08, 2.36], "vif_batterie": [1.94], "vif_batterie_stats": [0.72]}
+mes2/mes_v2_g.out: {"pale_vue": [2.21, 2.02], "pale_batterie": [1.71], "pale_batterie_stats": [0.29], "vif_vue": [2.69, 2.61], "vif_batterie": [2.03], "vif_batterie_stats": [0.68]}
+Même conditions, même minute, fils.py 40 s vif : code actuel vue 2.11 / batterie 1.78 ; archive avant correction vue 2.85 / batterie 2.59

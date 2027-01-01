@@ -1,0 +1,16 @@
+{
+ "duree_s": 600,
+ "coupure_s": 20,
+ "cpu_repos_60s_pct_d_un_coeur": 2.18,
+ "cpu_moyen_apres_demarrage_pct_d_un_coeur": 2.37,
+ "rss_mo": 71,
+ "journal_relais_flux_1": "127.0.0.1 serveur flux v3 fini (client parti) : 601 s, 858 envois, 116415 octets gzip",
+ "flux_octets": 116415,
+ "flux_secondes": 601,
+ "mo_par_heure": 0.697,
+ "cpu_pendant_coupure_pct_d_un_coeur": 0.95,
+ "journal_relais_apres_relance": [
+  "127.0.0.1 serveur flux v3 fini (client parti) : 31 s, 44 envois, 8854 octets gzip"
+ ],
+ "reprise_apres_relance_s": 9.1
+}

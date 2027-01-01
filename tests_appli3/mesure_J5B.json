@@ -1,0 +1,17 @@
+{
+ "vue": {
+  "cpu_pct_un_coeur": 1.0,
+  "ko_par_heure": 656.4,
+  "duree_s": 60.0
+ },
+ "notes": {
+  "cpu_pct_un_coeur": 0.27,
+  "ko_par_heure": 661.1,
+  "duree_s": 60.0
+ },
+ "reglages": {
+  "cpu_pct_un_coeur": 0.14,
+  "ko_par_heure": 628.2,
+  "duree_s": 60.0
+ }
+}

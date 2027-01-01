@@ -1,0 +1,37 @@
+{
+ "date": "2026-12-25 04:04",
+ "fenetre": "1366x768 pâle",
+ "note": "processus entier (flux vivant 0,7 s compris), vraie boucle Qt",
+ "mesures": {
+  "tailscale": {
+   "cpu_pct": 0.17,
+   "duree_s": 40.0,
+   "requetes": 1,
+   "octets_ponctuels": 505
+  },
+  "systeme/etat": {
+   "cpu_pct": 0.28,
+   "duree_s": 40.0,
+   "requetes": 0,
+   "octets_ponctuels": 0
+  },
+  "systeme/latence": {
+   "cpu_pct": 0.29,
+   "duree_s": 40.0,
+   "requetes": 0,
+   "octets_ponctuels": 0
+  },
+  "systeme/applis": {
+   "cpu_pct": 0.31,
+   "duree_s": 40.0,
+   "requetes": 0,
+   "octets_ponctuels": 0
+  },
+  "systeme/coffre": {
+   "cpu_pct": 0.29,
+   "duree_s": 40.0,
+   "requetes": 0,
+   "octets_ponctuels": 0
+  }
+ }
+}

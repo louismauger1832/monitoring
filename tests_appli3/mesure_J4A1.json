@@ -1,0 +1,34 @@
+{
+ "duree_s": 60,
+ "fenetre": "1366x768",
+ "pale_vue": {
+  "cpu_pct_un_coeur": 2.01,
+  "mo_par_heure": 0.67,
+  "majs_etat": 0
+ },
+ "pale_sites": {
+  "cpu_pct_un_coeur": 0.38,
+  "mo_par_heure": 0.66,
+  "majs_etat": 11
+ },
+ "pale_sites_logs": {
+  "cpu_pct_un_coeur": 0.25,
+  "mo_par_heure": 0.64,
+  "majs_etat": 10
+ },
+ "vif_vue": {
+  "cpu_pct_un_coeur": 1.91,
+  "mo_par_heure": 0.67,
+  "majs_etat": 0
+ },
+ "vif_sites": {
+  "cpu_pct_un_coeur": 0.66,
+  "mo_par_heure": 0.66,
+  "majs_etat": 11
+ },
+ "vif_sites_logs": {
+  "cpu_pct_un_coeur": 0.57,
+  "mo_par_heure": 0.65,
+  "majs_etat": 10
+ }
+}

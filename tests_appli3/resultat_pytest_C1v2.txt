@@ -1,0 +1,4 @@
+# test_sites.py + test_py39.py, J6 C1 v2, 30/12 23:48 : 79 réussis en série complète ; test_banc_pause_heure_de_fin_puis_reprise échouait seulement par son attendu (pause finissant après minuit : « 31/12 00:17 ») -> attendu corrigé, banc relancé : 6 réussis
+FAILED tests_appli3/test_sites.py::test_banc_pause_heure_de_fin_puis_reprise
+1 failed, 79 passed in 311.10s (0:05:11)
+banc après correction : 6 passed

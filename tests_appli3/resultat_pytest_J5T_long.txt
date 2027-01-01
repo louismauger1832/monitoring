@@ -1,0 +1,4 @@
+
+session vivante 631 s sans frappe ; 31 keepalive ; 1 connexion ; coupures d'inactivité : 0
+.
+1 passed in 633.30s (0:10:33)

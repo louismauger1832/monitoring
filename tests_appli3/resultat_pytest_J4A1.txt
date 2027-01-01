@@ -1,0 +1,25 @@
+...................................F.................................... [ 90%]
+........                                                                 [100%]
+=================================== FAILURES ===================================
+__________________ test_banc_pause_heure_de_fin_puis_reprise ___________________
+
+qapp = <PySide6.QtWidgets.QApplication(0x38079fe0) at 0x7fbb0f9c5cc0>
+fen = <app3.fenetre.Fenetre(0x48dfd180) at 0x7fbac45bb840>
+banc4 = <banc_j4.BancJ4 object at 0x7fbb0c431160>
+
+    def test_banc_pause_heure_de_fin_puis_reprise(qapp, fen, banc4):
+        page = fen.pages["sites"]
+        deux_clics(qapp, page, "orbit", "pause", "30")
+        assert attendre(qapp, lambda: etat_de(page, "orbit")["code"] == "pause", 20), etat_de(page, "orbit")
+        fin = banc4.statut()["orbit"]["pause"]["jusqua"]
+>       assert etat_de(page, "orbit")["texte"] == f"Pause · {fin[11:16]}"
+E       AssertionError: assert 'Pause · 31/12 00:12' == 'Pause · 00:12'
+E         
+E         - Pause · 00:12
+E         + Pause · 31/12 00:12
+E         ?        ++++++
+
+tests_appli3/test_sites.py:679: AssertionError
+=========================== short test summary info ============================
+FAILED tests_appli3/test_sites.py::test_banc_pause_heure_de_fin_puis_reprise
+1 failed, 79 passed in 311.10s (0:05:11)

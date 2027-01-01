@@ -52,7 +52,12 @@ jobs:
       - name: Paquets Python (mêmes versions que le serveur)
         run: pip install -q PySide6-Essentials==6.12.1 pyte==0.8.2 paramiko==5.1.0 keyring==25.7.0 cryptography pytest==9.2.0
       - name: pytest ${{ matrix.fichier }}
-        run: timeout 25m python -m pytest -q -p no:cacheprovider -rs --junitxml=resultat.xml "tests_appli3/${{ matrix.fichier }}"
+        run: |
+          set +e
+          timeout 25m python -m pytest -q -p no:cacheprovider -rs --junitxml=resultat.xml "tests_appli3/${{ matrix.fichier }}"
+          c=$?
+          if [ $c -eq 5 ]; then echo "Aucun test à lancer ici (fichier du serveur seulement)."; exit 0; fi
+          exit $c
       - name: Échecs en annotations (lisibles sans droits d'admin par l'API check-runs)
         if: always()
         run: |

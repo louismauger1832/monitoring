@@ -1,0 +1,30 @@
+# J6 lot C1 : nouveaux tests rejoués sur page_sites.py d'avant (archive/J18_C1_avant_20261230) ; les 4 réussis = vues sans défaut (programmation/incidents en pâle, sites en pâle et vif)
+tests_appli3/test_sites.py::test_c1_g1_une_fois_regulier_ne_deplace_rien[pale] FAILED [  8%]
+tests_appli3/test_sites.py::test_c1_g1_une_fois_regulier_ne_deplace_rien[vif] FAILED [ 16%]
+tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[pale-programmation] PASSED [ 25%]
+tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[pale-logs] FAILED [ 33%]
+tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[pale-incidents] PASSED [ 41%]
+tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[pale-etat] PASSED [ 50%]
+tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[vif-programmation] FAILED [ 58%]
+tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[vif-logs] FAILED [ 66%]
+tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[vif-incidents] FAILED [ 75%]
+tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[vif-etat] PASSED [ 83%]
+tests_appli3/test_sites.py::test_c1_pastille_attribuee_selon_qui FAILED  [ 91%]
+tests_appli3/test_sites.py::test_c1_message_programmation_complet_en_infobulle FAILED [100%]
+E               AssertionError: une_fois déplace le formulaire (pale, 960)
+E               AssertionError: une_fois déplace le formulaire (vif, 1060)
+E           AssertionError: logs pale 960
+E           AssertionError: programmation vif 960
+E           AssertionError: logs vif 960
+E           AssertionError: incidents vif 960
+E       AssertionError: assert 'en pause (voulue)' in 'Pastille : en pause (demandée par Louis)'
+E       AssertionError: texte complet en infobulle
+FAILED tests_appli3/test_sites.py::test_c1_g1_une_fois_regulier_ne_deplace_rien[pale]
+FAILED tests_appli3/test_sites.py::test_c1_g1_une_fois_regulier_ne_deplace_rien[vif]
+FAILED tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[pale-logs]
+FAILED tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[vif-programmation]
+FAILED tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[vif-logs]
+FAILED tests_appli3/test_sites.py::test_c1_g2_g3_rien_ne_deborde_a_960_et_125[vif-incidents]
+FAILED tests_appli3/test_sites.py::test_c1_pastille_attribuee_selon_qui - Ass...
+FAILED tests_appli3/test_sites.py::test_c1_message_programmation_complet_en_infobulle
+================= 8 failed, 4 passed, 40 deselected in 23.54s ==================

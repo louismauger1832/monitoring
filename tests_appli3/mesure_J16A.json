@@ -1,0 +1,14 @@
+{
+ "batterie": {
+  "cpu_pct": 4.21,
+  "lectures_charge_60s": 6
+ },
+ "vue": {
+  "cpu_pct": 4.24,
+  "lectures_charge_60s": 1
+ },
+ "processus": {
+  "cpu_pct": 4.87,
+  "lectures_charge_60s": 0
+ }
+}

@@ -694,6 +694,7 @@ def test_preparer_refuse_un_zip_trop_gros_sans_rien_ecrire(tmp_path, monkeypatch
     assert P.CONTENU_MAX == G2.CONTENU_MAX == G3.CONTENU_MAX
 
 
+@pytest.mark.skipif(os.environ.get("MONITORING_CI") == "1", reason="copie GitHub : les noms cherchés sont eux-mêmes masqués")
 def test_aucun_identifiant_d_appli_en_dur_et_copie_masquee_recoit_ses_donnees(tmp_path):
     """La copie publiée (masquer.py, table non lue ici) montre les 3 applis du faux relais, noms du relais."""
     import shutil
