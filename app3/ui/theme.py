@@ -270,6 +270,13 @@ QPushButton[genre="danger"]:hover {{ border-color: {rgba(t['danger'])}; }}
 QPushButton:disabled {{ color: {rgba(t['eteint_txt'])}; }}
 QToolTip {{ background: {rgba(t['bulle_fond'])}; color: {rgba(t['texte'])}; border: 1px solid {rgba(t['bulle_bord'])};
   padding: 4px 8px; border-radius: {0 if vif else 8}px; }}
+QMenu {{ background: {rgba(t['surface'])}; color: {rgba(t['texte'])}; border: 1px solid {rgba(t['bord'])};
+  border-radius: {0 if vif else 8}px; padding: 4px; }}
+QMenu::item {{ padding: 6px 18px 6px 14px; border-radius: {0 if vif else 6}px; color: {rgba(t['texte'])};
+  background: transparent; }}
+QMenu::item:selected {{ background: {rgba(t['accent'])}; color: {rgba(t['sur_accent'])}; }}
+QMenu::item:disabled {{ color: {rgba(t['eteint_txt'])}; background: transparent; }}
+QMenu::separator {{ height: 1px; background: {rgba(t['bord'])}; margin: 4px 8px; }}
 QLineEdit, QPlainTextEdit, QTextEdit {{ background: {rgba(t['surface'])}; color: {rgba(t['texte'])};
   border: 1px solid {rgba(t['carte_bord'])}; border-radius: {0 if vif else 8}px; padding: 5px 8px;
   selection-background-color: {rgba(t['accent'])}; selection-color: {rgba(t['sur_accent'])}; }}

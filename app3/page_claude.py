@@ -1592,7 +1592,14 @@ class PageClaude(QWidget):
         m.destroyed.connect(lambda *_a, m_=m: setattr(self, "_menu", None) if self._menu is m_ else None)
         m.setToolTipsVisible(True)
         titre = str(n["d"].get("titre") or "discussion")
-        tete = m.addAction(titre if len(titre) <= 60 else titre[:59] + "…")
+        titre = titre if len(titre) <= 60 else titre[:59] + "…"
+        if n["gris"]:
+            # Plus dans le dernier relevé (mise à la corbeille, fermée) : tout est grisé ; le DIRE en tête du menu,
+            # sinon un menu entièrement gris ressemble à une panne (Louis, 02/01/2027).
+            s = session_de(n["d"])
+            dans = s is not None and any(session_de(x) == s for x in (self.corbeille or []))
+            titre += " · dans la corbeille (Corbeille › Restaurer)" if dans else " · plus dans le dernier relevé"
+        tete = m.addAction(titre)
         tete.setEnabled(False)
         m.addSeparator()
         nom = tmux_de(n["d"]) if not n["gris"] else None
