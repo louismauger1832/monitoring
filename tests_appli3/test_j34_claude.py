@@ -234,3 +234,30 @@ def test_rien_ne_bouge_textes_entiers(qapp, th, largeur):
         assert "Sélection mixte" in vus and "Arrêter (2)" in vus
     finally:
         fermer(qapp, p)
+
+
+def test_3_5_menu_d_une_discussion_supprimee_dit_pourquoi_tout_est_grise(page, qapp):
+    """3.5 (Louis, 02/01/2027 : « le clic droit n'est pas fonctionnel ») : le menu d'une discussion mise à la corbeille
+    était entièrement gris, sans raison visible. Sa tête le dit maintenant ; toutes les actions restent grisées."""
+    p = page
+    p.cocher(CARTABLE)
+    p.armer_suppression()
+    p.confirmer()
+    assert fini(qapp, p)
+    relire(qapp, p)
+    assert attendre(qapp, lambda: p.b_corbeille.texte.startswith("Corbeille (2)"), 3)
+    m = p.menu_discussion(cle(4))
+    acts = [a for a in m.actions() if not a.isSeparator()]
+    assert "dans la corbeille" in acts[0].text() and not acts[0].isEnabled()
+    assert not any(a.isEnabled() for a in acts[1:])
+    m.close()
+
+
+def test_3_5_menus_lisibles_dans_les_deux_themes(qapp):
+    """Les menus suivent le thème (fond, texte, grisé, survol) : plus de texte sombre sur le fond noir de Windows."""
+    for th in ("pale", "vif"):
+        theme.appliquer(qapp, th)
+        f = qapp.styleSheet()
+        for sel in ("QMenu {", "QMenu::item:selected", "QMenu::item:disabled", "QMenu::separator"):
+            assert sel in f, (th, sel)
+    theme.appliquer(qapp, "pale")
