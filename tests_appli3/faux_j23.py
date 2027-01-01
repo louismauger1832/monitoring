@@ -58,6 +58,7 @@ def reponse_claude():
     o = [disc(7, "Orbit : thème Pulsar", jours=4), disc(8, "Orbit : captures e2e", jours=9)]
     return {"disponible": True, "message": "", "heure": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "lancer": {"permis": True, "raison": None}, "epinglees_max": 20,
+            "supprimer": {"permis": True, "raison": None},
             "totaux": {"jour": dict(tok(2_400_000), depuis=time.strftime("%Y-%m-%dT00:00:00")),
                        "semaine": dict(tok(31_000_000), depuis="2026-12-29T09:00:00")},
             "projets": [{"nom": "monitoring", "vivantes": 2, "tokens": tok(900000), "discussions": m},
@@ -68,6 +69,7 @@ def reponse_claude():
 def sans_champs_j23(rep):
     rep.pop("lancer", None)
     rep.pop("epinglees_max", None)
+    rep.pop("supprimer", None)
     for p in rep.get("projets") or []:
         for d in p.get("discussions") or []:
             d.pop("lancee", None)
@@ -85,6 +87,10 @@ class FauxClaude:
         self.posts = []
         self.code_force = None             # code imposé aux POST (panne, 500…)
         self.verrou = threading.Lock()
+        self.suppr_ancien = False          # 3.4 : relais J23 sans les routes de suppression (404)
+        self.corbeille = [{"session": uuid(90), "projet": "Orbit", "titre": "Orbit : ancien essai de relief",
+                           "supprimee_le": "2026-12-31T10:00:00", "_d": disc(90, "Orbit : ancien essai de relief",
+                                                                           jours=5), "_p": 1}]
 
     def _disc(self, session):
         for p in self.rep["projets"]:
@@ -100,10 +106,19 @@ class FauxClaude:
             if methode == "GET" and chemin == "/v3/claude":
                 r = json.loads(json.dumps(self.rep))
                 r["heure"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                if self.suppr_ancien:
+                    r.pop("supprimer", None)
                 return 200, (sans_champs_j23(r) if self.ancien else r), 50
+            if methode == "GET" and chemin == "/v3/claude/corbeille":
+                if self.ancien or self.suppr_ancien:
+                    return 404, {"erreur": "Route inconnue"}, 5
+                return 200, {"discussions": [{k: v for k, v in x.items() if not k.startswith("_")}
+                                             for x in self.corbeille]}, 5
             if methode == "POST" and chemin.startswith("/v3/claude/"):
                 self.posts.append((chemin, json.loads(json.dumps(corps))))
                 if self.ancien:
+                    return 404, {"erreur": "Route inconnue"}, 5
+                if self.suppr_ancien and chemin in ("/v3/claude/supprimer", "/v3/claude/restaurer"):
                     return 404, {"erreur": "Route inconnue"}, 5
                 if self.code_force is not None:
                     return self.code_force, {"erreur": f"refus {self.code_force} (essai)"}, 5
@@ -140,6 +155,30 @@ class FauxClaude:
                 return 409, {"erreur": "discussion ouverte ailleurs : pas arrêtable d'ici"}, 5
             d["lancee"] = None
             return 200, {"ok": True}, 5
+        if action == "supprimer":
+            x = c.get("session")
+            if not isinstance(x, str) or not RE_UUID.match(x) or c.get("confirme") is not True:
+                return 400, {"erreur": "session invalide ou confirmation absente"}, 5
+            for ip, p in enumerate(self.rep["projets"]):
+                for d in p["discussions"]:
+                    if d.get("session") == x:
+                        if d.get("vivante") or d.get("lancee") is not None:
+                            return 409, {"erreur": "discussion vivante ou lancée : l'arrêter d'abord"}, 5
+                        p["discussions"].remove(d)
+                        self.corbeille.append({"session": x, "projet": p["nom"], "titre": d["titre"],
+                                               "supprimee_le": time.strftime("%Y-%m-%dT%H:%M:%S"), "_d": d, "_p": ip})
+                        return 200, {"ok": True}, 5
+            return 404, {"erreur": "discussion inconnue"}, 5
+        if action == "restaurer":
+            x = c.get("session")
+            for e in self.corbeille:
+                if e["session"] == x:
+                    if self._disc(x) is not None:
+                        return 409, {"erreur": "déjà présente"}, 5
+                    self.corbeille.remove(e)
+                    self.rep["projets"][e["_p"]]["discussions"].append(e["_d"])
+                    return 200, {"ok": True}, 5
+            return 409, {"erreur": "pas dans la corbeille"}, 5
         if action == "epingler":
             x = c.get("session")
             if not isinstance(x, str) or not RE_UUID.match(x) or not isinstance(c.get("epinglee"), bool):
@@ -213,6 +252,10 @@ class FauxSysteme:
         self.code_fin_verif = 0
         self.posts = []
         self.verrou = threading.Lock()
+        self.suppr_ancien = False          # 3.4 : relais J23 sans les routes de suppression (404)
+        self.corbeille = [{"session": uuid(90), "projet": "Orbit", "titre": "Orbit : ancien essai de relief",
+                           "supprimee_le": "2026-12-31T10:00:00", "_d": disc(90, "Orbit : ancien essai de relief",
+                                                                           jours=5), "_p": 1}]
 
     def __call__(self, relais, jeton, methode, chemin, corps, delai):
         with self.verrou:

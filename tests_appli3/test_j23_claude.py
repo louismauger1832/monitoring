@@ -118,7 +118,7 @@ def test_etats_visibles_sur_chaque_ligne(page):
     assert texte_rc(p, 3) == "en erreur"
     assert texte_rc(p, 4) == "arrêtée" and p.tableau.ligne(cle(4))["rc"]["epingle"]
     assert "1 sur le serveur" in p.statut.text() or "2 sur le serveur" in p.statut.text()
-    assert not p.b_lancer.isEnabled() and "Coche" in p.b_lancer.toolTip()
+    assert not p.b_action.isEnabled() and "Coche" in p.b_action.toolTip()
 
 
 def test_colonne_dessinee_par_dessus_le_tableau(page, qapp):
@@ -135,11 +135,11 @@ def test_clic_sur_la_case_coche_et_decoche_sans_deplier(page):
     p = page
     nb_lignes = len(p.tableau.lignes)
     clic(p, point_case(p, 4), 1000)
-    assert list(p.coches) == [CARTABLE] and p.b_lancer.isEnabled()
-    assert p.b_lancer.texte == "Lancer en Remote Control (1)"
+    assert list(p.coches) == [CARTABLE] and p.b_action.isEnabled()
+    assert p.b_action.texte == "Lancer en Remote Control (1)"
     assert len(p.tableau.lignes) == nb_lignes                     # aucun dépliage
     clic(p, point_case(p, 4), 3000)
-    assert p.coches == {} and not p.b_lancer.isEnabled()
+    assert p.coches == {} and not p.b_action.isEnabled()
 
 
 def test_double_clic_sur_la_case_une_seule_bascule(page, qapp):
@@ -148,12 +148,11 @@ def test_double_clic_sur_la_case_une_seule_bascule(page, qapp):
     assert list(p.coches) == [CARTABLE]
 
 
-def test_case_refusee_si_lancee_ou_ailleurs_R1(page):
+def test_case_refusee_si_ouverte_ailleurs_R1(page):
+    """3.4 : une discussion lancée sur le serveur (même en erreur) se coche pour l'arrêter ; « ailleurs » jamais."""
     p = page
-    for n in (1, 2, 3):
-        clic(p, point_case(p, n), 1000 + 1000 * n)
-        assert p.coches == {}
-    assert "jamais lancée deux fois" in p.t_message.text()
+    clic(p, point_case(p, 2), 2000)
+    assert p.coches == {} and "ni lançable ni arrêtable" in p.t_message.text()
 
 
 def test_dix_au_plus(qapp):
@@ -175,13 +174,13 @@ def test_lancer_double_clic_une_demande_resultats_sur_les_lignes(page, qapp):
     p = page
     for s in (CARTABLE, CLOUD, FAMILLE):
         assert p.cocher(s)
-    double_clic_bouton(qapp, p, p.b_lancer)
+    double_clic_bouton(qapp, p, p.b_action)
     assert attendre(qapp, lambda: not p.acces.en_vol("claude_lancer"), 5)
     posts = [c for c in p.faux.posts if c[0] == "/v3/claude/lancer"]
     assert len(posts) == 1 and posts[0][1] == {"sessions": [CARTABLE, CLOUD, FAMILLE]}
     assert "2 lancées" in p.t_message.text() and "1 échec" in p.t_message.text()
     assert texte_rc(p, 6).startswith("échec : journal")                       # R3 : raison sur la ligne
-    assert p.coches == {} and not p.b_lancer.isEnabled()                     # tout décoché : le 2e clic tombe à vide
+    assert p.coches == {} and not p.b_action.isEnabled()                     # tout décoché : le 2e clic tombe à vide
     relire(qapp, p)
     assert texte_rc(p, 4) == "sur serveur" and texte_rc(p, 5) == "sur serveur"
     assert texte_rc(p, 6).startswith("échec")                                # un échec reste jusqu'à l'action suivante
@@ -223,10 +222,11 @@ def test_relais_injoignable_puis_relance_sans_doublon(page, qapp):
 def test_lancer_grise_si_le_relais_refuse(qapp):
     faux = FJ.FauxClaude()
     faux.rep["lancer"] = {"permis": False, "raison": "tmux absent sur le serveur"}
+    faux.rep["supprimer"] = {"permis": False, "raison": "corbeille indisponible"}     # 3.4
     p = creer(qapp, faux)
     try:
         assert not p.cocher(CARTABLE) and "tmux absent" in p.t_message.text()
-        assert not p.b_lancer.isEnabled() and "tmux absent" in p.b_lancer.toolTip()
+        assert not p.b_action.isEnabled() and "tmux absent" in p.b_action.toolTip()
     finally:
         fermer(qapp, p)
 
@@ -239,13 +239,13 @@ def test_arreter_confirmation_dans_une_autre_place(page, qapp):
     assert arreter.isEnabled()
     arreter.trigger()
     m.close()
-    assert p.arret_arme == SERVEUR and not [c for c in p.faux.posts if "arreter" in c[0]]      # R2
-    assert p.b_confirmer.isVisible() and not p.b_lancer.isEnabled()
+    assert p.arret_arme == [SERVEUR] and not [c for c in p.faux.posts if "arreter" in c[0]]      # R2
+    assert p.b_confirmer.isVisible() and not p.b_action.isEnabled()
     # « Confirmer » n'est pas sur le tableau (où était le menu de la ligne)
     hg = p.b_confirmer.mapTo(p, QPoint(0, 0))
     assert hg.y() + p.b_confirmer.height() <= p.tableau.mapTo(p, QPoint(0, 0)).y()
     double_clic_bouton(qapp, p, p.b_confirmer)
-    assert attendre(qapp, lambda: not p.acces.en_vol("claude_arreter"), 5)
+    assert attendre(qapp, lambda: not p.acces.en_vol("claude_serie"), 5)
     posts = [c for c in p.faux.posts if "arreter" in c[0]]
     assert posts == [("/v3/claude/arreter", {"session": SERVEUR, "confirme": True})]
     assert "arrêtée" in p.t_message.text() and texte_rc(p, 1) in ("arrêt fait", "arrêtée")
@@ -334,7 +334,7 @@ def test_relais_ancien_tout_grise_avec_la_raison(qapp):
     try:
         assert texte_rc(p, 4) == "—"
         assert not p.cocher(CARTABLE) and "relais à mettre à jour" in p.t_message.text()
-        assert not p.b_lancer.isEnabled() and "relais à mettre à jour" in p.b_lancer.toolTip()
+        assert not p.b_action.isEnabled() and "relais à mettre à jour" in p.b_action.toolTip()
         m = p.menu_discussion(cle(1))
         assert not any(a.isEnabled() for a in m.actions() if not a.isSeparator())
         m.close()
@@ -348,7 +348,7 @@ def test_route_404_passe_en_relais_ancien(page, qapp):
     p.faux.ancien = True
     p.lancer()
     assert attendre(qapp, lambda: not p.acces.en_vol("claude_lancer"), 5)
-    assert p.routes_absentes and not p.b_lancer.isEnabled() and p.coches == {}
+    assert p.routes_absentes and not p.b_action.isEnabled() and p.coches == {}
 
 
 # ------------------------------------------------------------------ rien ne bouge
@@ -361,7 +361,7 @@ def test_rien_ne_bouge_sous_la_souris(qapp, th, largeur):
     try:
         def geo():
             col = p._colonne_rc.colonne()
-            return (col, p.tableau.mapTo(p, QPoint(0, 0)), p.b_lancer.mapTo(p, QPoint(0, 0)), p.b_lancer.width(),
+            return (col, p.tableau.mapTo(p, QPoint(0, 0)), p.b_action.mapTo(p, QPoint(0, 0)), p.b_action.width(),
                     p.b_confirmer.mapTo(p, QPoint(0, 0)), p.actions.height(), p._colonne_rc.zones(index(p, 4)))
         attendre(qapp, lambda: False, .5)          # mise en page posée (les cartes la reposent en différé)
         avant = geo()
